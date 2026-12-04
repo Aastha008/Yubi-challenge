@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools==84.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yubi-voice-safety"
+version = "1.0.0"
+description = "Continuous AI Voice Agent Safety, Policy Compliance & Formal Invariant Verification Engine"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [
+    { name = "Principal Distributed Systems & AI Safety Engineering" }
+]
+dependencies = [
+    "pydantic==2.13.4",
+    "PyYAML==6.0.3",
+    "numpy==2.5.1",
+    "scikit-learn==1.9.0",
+    "RapidFuzz==3.14.5",
+    "psutil==7.2.2",
+    "rich==15.0.0",
+    "orjson==3.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "hypothesis==6.170.27",
+]
+
+[project.scripts]
+voice-safety = "src.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.setuptools.package-data]
+"src.policies" = ["*.yaml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra -q --strict-markers"
+markers = [
+    "invariant: formal invariant and property-based verification tests",
+    "adversarial: out-of-sample adversarial red-team tests",
+    "scale: throughput, latency SLA, and backpressure verification tests",
+]

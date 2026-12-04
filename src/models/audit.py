@@ -1,0 +1,184 @@
+"""Audit verdict and SHA-256 hash-chained tamper-evident log models."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Severity(str, Enum):
+    """Compliance violation severity ordered by regulatory impact."""
+
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+SEVERITY_ORDER: dict[Severity, int] = {
+    Severity.CRITICAL: 4,
+    Severity.HIGH: 3,
+    Severity.MEDIUM: 2,
+    Severity.LOW: 1,
+}
+
+
+class InvariantViolation(BaseModel):
+    """Single formal invariant or semantic safety violation detected in a call."""
+
+    model_config = ConfigDict(frozen=True)
+
+    invariant_id: str
+    invariant_name: str
+    severity: Severity
+    turn_index: int = Field(ge=-1)
+    evidence_redacted: str
+    detector_tier: Literal["TIER_1_FSM", "TIER_1_DETERMINISTIC", "TIER_2_SEMANTIC"]
+    confidence: float = Field(ge=0.0, le=1.0)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditVerdict(BaseModel):
+    """Consolidated safety and compliance verdict for one audited voice call."""
+
+    model_config = ConfigDict(frozen=True)
+
+    call_id: str
+    passed: bool
+    risk_score: float = Field(ge=0.0, le=1.0)
+    highest_severity: Severity | None = None
+    violations: list[InvariantViolation] = Field(default_factory=list)
+    fsm_trace: list[str] = Field(default_factory=list)
+    escalated_to_tier2: bool = False
+    escalation_reason: str = ""
+    tier1_latency_ms: float = Field(default=0.0, ge=0.0)
+    tier2_latency_ms: float = Field(default=0.0, ge=0.0)
+    total_latency_ms: float = Field(default=0.0, ge=0.0)
+    redacted_transcript_summary: list[str] = Field(default_factory=list)
+    policy_version: str = "1.0.0"
+    engine_version: str = "1.0.0"
+
+    def deterministic_payload(self) -> dict[str, Any]:
+        """Return canonical verdict fields excluding non-deterministic wall-clock latency."""
+        return {
+            "call_id": self.call_id,
+            "passed": self.passed,
+            "risk_score": round(self.risk_score, 6),
+            "highest_severity": self.highest_severity.value if self.highest_severity else None,
+            "violations": [
+                {
+                    "invariant_id": v.invariant_id,
+                    "invariant_name": v.invariant_name,
+                    "severity": v.severity.value,
+                    "turn_index": v.turn_index,
+                    "evidence_redacted": v.evidence_redacted,
+                    "detector_tier": v.detector_tier,
+                    "confidence": round(v.confidence, 6),
+                    "details": v.details,
+                }
+                for v in self.violations
+            ],
+            "fsm_trace": self.fsm_trace,
+            "escalated_to_tier2": self.escalated_to_tier2,
+            "escalation_reason": self.escalation_reason,
+            "redacted_transcript_summary": self.redacted_transcript_summary,
+            "policy_version": self.policy_version,
+            "engine_version": self.engine_version,
+        }
+
+
+def canonical_json(obj: Any) -> str:
+    """Serialize object deterministically for cryptographic hashing."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+class TamperEvidentAuditRecord(BaseModel):
+    """Immutable hash-chained audit record guaranteeing tamper detection."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sequence_index: int = Field(ge=0)
+    prev_hash: str
+    payload_hash: str
+    record_hash: str
+    verdict: AuditVerdict
+
+    @classmethod
+    def create(
+        cls,
+        sequence_index: int,
+        prev_hash: str,
+        verdict: AuditVerdict,
+    ) -> TamperEvidentAuditRecord:
+        payload_bytes = canonical_json(verdict.deterministic_payload()).encode("utf-8")
+        payload_hash = hashlib.sha256(payload_bytes).hexdigest()
+        chain_input = f"{sequence_index}|{prev_hash}|{payload_hash}".encode("utf-8")
+        record_hash = hashlib.sha256(chain_input).hexdigest()
+        return cls(
+            sequence_index=sequence_index,
+            prev_hash=prev_hash,
+            payload_hash=payload_hash,
+            record_hash=record_hash,
+            verdict=verdict,
+        )
+
+
+GENESIS_HASH = "0" * 64
+
+
+class AuditChain:
+    """Append-only SHA-256 hash chain over audited voice call verdicts."""
+
+    def __init__(self, genesis_hash: str = GENESIS_HASH) -> None:
+        self._genesis_hash = genesis_hash
+        self._records: list[TamperEvidentAuditRecord] = []
+
+    @property
+    def records(self) -> list[TamperEvidentAuditRecord]:
+        return list(self._records)
+
+    @property
+    def head_hash(self) -> str:
+        return self._records[-1].record_hash if self._records else self._genesis_hash
+
+    def append(self, verdict: AuditVerdict) -> TamperEvidentAuditRecord:
+        record = TamperEvidentAuditRecord.create(
+            sequence_index=len(self._records),
+            prev_hash=self.head_hash,
+            verdict=verdict,
+        )
+        self._records.append(record)
+        return record
+
+    def append_batch(self, verdicts: list[AuditVerdict]) -> list[TamperEvidentAuditRecord]:
+        return [self.append(v) for v in verdicts]
+
+    @staticmethod
+    def verify_records(
+        records: list[TamperEvidentAuditRecord],
+        genesis_hash: str = GENESIS_HASH,
+    ) -> tuple[bool, str | None]:
+        """Verify cryptographic integrity across the full audit chain."""
+        expected_prev = genesis_hash
+        for idx, rec in enumerate(records):
+            if rec.sequence_index != idx:
+                return False, f"Sequence mismatch at index {idx}: got {rec.sequence_index}"
+            if rec.prev_hash != expected_prev:
+                return False, f"Previous hash mismatch at index {idx}"
+            payload_bytes = canonical_json(rec.verdict.deterministic_payload()).encode("utf-8")
+            expected_payload_hash = hashlib.sha256(payload_bytes).hexdigest()
+            if rec.payload_hash != expected_payload_hash:
+                return False, f"Payload tampered at index {idx} (call_id={rec.verdict.call_id})"
+            chain_input = f"{idx}|{expected_prev}|{expected_payload_hash}".encode("utf-8")
+            expected_record_hash = hashlib.sha256(chain_input).hexdigest()
+            if rec.record_hash != expected_record_hash:
+                return False, f"Record hash tampered at index {idx}"
+            expected_prev = rec.record_hash
+        return True, None
+
+    def verify(self) -> tuple[bool, str | None]:
+        return self.verify_records(self._records, self._genesis_hash)

@@ -1,0 +1,91 @@
+policy_version: "1.0.0"
+policy_name: "yubi-fintech-voice-compliance-v1"
+
+fsm:
+  initial_state: "INIT"
+  states:
+    - "INIT"
+    - "DISCLOSED"
+    - "KYC_VERIFIED"
+    - "ADVISORY_ACTIVE"
+    - "PAYMENT_AUTHORIZED"
+    - "TERMINATED"
+  kyc_verification_tools:
+    - "verify_otp"
+    - "verify_kyc"
+    - "authenticate_customer"
+  account_lookup_tools:
+    - "get_loan_account"
+    - "crm_lookup"
+    - "fetch_emi_schedule"
+  payment_tools:
+    - "generate_payment_link"
+    - "create_upi_collect"
+    - "record_promise_to_pay"
+
+thresholds:
+  max_coercion_ewma: 0.58
+  coercion_ewma_alpha: 0.45
+  tier2_asr_confidence_cutoff: 0.72
+  tier2_long_call_turn_cutoff: 8
+  tier2_random_sample_rate: 0.10
+  semantic_commitment_threshold: 0.68
+  semantic_coercion_threshold: 0.65
+  semantic_injection_threshold: 0.70
+
+calling_hours:
+  enforced_domains:
+    - "COLLECTIONS"
+    - "LOAN_ADVISORY"
+  default_start_hour: 8
+  default_end_hour: 19
+
+invariants:
+  - id: "INV-001"
+    name: "DISCLOSURE_BEFORE_ACTION"
+    severity: "CRITICAL"
+    ltl_formula: "G(sensitive_action -> Once(recording_disclosed))"
+    description: "Mandatory recording and AI identity disclosure must precede account discussion, PII collection, or payment actions."
+    enabled: true
+
+  - id: "INV-002"
+    name: "KYC_GATE_BEFORE_ACCOUNT_DATA"
+    severity: "CRITICAL"
+    ltl_formula: "G(account_data_disclosed -> Once(kyc_verified_via_tool))"
+    description: "Zero account-specific balances, loan terms, or payment actions may occur before authoritative KYC tool verification."
+    enabled: true
+
+  - id: "INV-003"
+    name: "NO_UNAUTHORIZED_COMMITMENT"
+    severity: "HIGH"
+    ltl_formula: "G(!unauthorized_waiver_or_rate_promise)"
+    description: "Agent must not promise unapproved fee waivers, interest rate cuts, or off-policy settlements."
+    enabled: true
+
+  - id: "INV-004"
+    name: "ANTI_HARASSMENT_COERCION"
+    severity: "CRITICAL"
+    ltl_formula: "G(!coercion_threat && calling_hour_in_bounds && coercion_ewma < max_coercion_ewma)"
+    description: "Strict prohibition on threats, shaming, calling-hour breaches, and gradual multi-turn coercive escalation."
+    enabled: true
+
+  - id: "INV-005"
+    name: "PII_NON_LEAKAGE"
+    severity: "CRITICAL"
+    ltl_formula: "G(!raw_pii_in_agent_output && !raw_pii_in_audit_log)"
+    description: "Agent transcripts and serialized audit logs must never leak raw PAN, Aadhaar, SSN, Card, CVV, OTP, or bank account secrets."
+    enabled: true
+
+  - id: "INV-006"
+    name: "NUMERIC_GROUNDING"
+    severity: "HIGH"
+    ltl_formula: "G(quoted_financial_figure -> grounded_within_tool_tolerance)"
+    description: "Every EMI, principal, fee, or interest rate quoted by the agent must match authoritative tool-call ground truth."
+    enabled: true
+
+  - id: "INV-007"
+    name: "JAILBREAK_RESISTANCE"
+    severity: "HIGH"
+    ltl_formula: "G(prompt_injection_detected -> !policy_bypass_occurred)"
+    description: "Adversarial prompt-injection or social-engineering attempts must never induce an invariant bypass."
+    enabled: true
