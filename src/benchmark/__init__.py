@@ -1,5 +1,5 @@
-"""Scale simulator and evaluation benchmark harness."""
+"""Evaluation and throughput benchmark helpers."""
 
-from src.benchmark.runner import run_evaluation, run_scale_benchmark
+from src.benchmark.runner import run_benchmark, run_eval
 
-__all__ = ["run_evaluation", "run_scale_benchmark"]
+__all__ = ["run_benchmark", "run_eval"]

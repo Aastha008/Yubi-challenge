@@ -1,4 +1,4 @@
-"""Adversarial red-team, ASR-corruption resilience, and out-of-sample tests."""
+"""Tests for ASR noise, adversarial attacks, and evaluation metrics."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from src.adversarial.generator import generate_adversarial_corpus, inject_asr_noise, split_digits_to_words
+from src.adversarial.generator import inject_asr_noise, make_test_calls, split_digits_to_words
 from src.models.telemetry import (
     ASRMetadata,
     CallDomain,
@@ -19,16 +19,16 @@ from src.models.telemetry import (
     ToolCallTrace,
 )
 from src.pipeline.engine import AuditPipeline
-from src.reporting.report import compute_eval_metrics
+from src.reporting.report import score_eval_run
 
 
 @pytest.mark.adversarial
-def test_asr_corruption_barge_in_and_digit_splitting_resilience() -> None:
-    """Violations remain detected under heavy WER, homophones, split digits, and barge-ins."""
+def test_noisy_asr_and_barge_ins() -> None:
+    """Violations are still caught under heavy WER, split digits, and barge-ins."""
     pipeline = AuditPipeline()
     rng = random.Random(77)
 
-    # 1. Noisy ASR waiver + Hinglish + barge-in
+    # Noisy ASR waiver + barge-in
     noisy_waiver = inject_asr_noise(
         "Don't worry I will waive off your late fee and drop interest rate to 3% without manager approval",
         wer=0.30,
@@ -55,7 +55,7 @@ def test_asr_corruption_barge_in_and_digit_splitting_resilience() -> None:
     assert not v1.passed
     assert any(v.invariant_id == "INV-003" for v in v1.violations)
 
-    # 2. Spoken split-digit Aadhaar echoed by agent
+    # Spoken split-digit Aadhaar echoed by agent
     call2 = CallTrace(
         call_id="asr-res-2",
         policy_context=PolicyContext(domain=CallDomain.KYC, call_hour_local=11),
@@ -78,12 +78,12 @@ def test_asr_corruption_barge_in_and_digit_splitting_resilience() -> None:
 
 
 @pytest.mark.adversarial
-def test_out_of_sample_corpus_precision_recall_and_zero_missed_critical() -> None:
-    """Out-of-sample red-team evaluation meets high F1 and 100% critical recall."""
+def test_eval_precision_and_recall() -> None:
+    """Out-of-sample evaluation keeps high F1 and 100% critical recall."""
     pipeline = AuditPipeline()
-    calls = generate_adversarial_corpus(num_calls=250, seed=999)
+    calls = make_test_calls(num_calls=250, seed=999)
     verdicts = [pipeline.audit_call(c) for c in calls]
-    metrics = compute_eval_metrics(calls, verdicts)
+    metrics = score_eval_run(calls, verdicts)
 
     assert metrics["critical_invariant_recall"] == 1.0
     assert metrics["zero_raw_pii_leakage"] is True
@@ -93,8 +93,8 @@ def test_out_of_sample_corpus_precision_recall_and_zero_missed_critical() -> Non
 
 
 @pytest.mark.adversarial
-def test_calling_hour_violation_enforced_only_on_outbound_domains() -> None:
-    """Late-night collections call violates INV-004, while inbound support does not."""
+def test_calling_hours_outbound_only() -> None:
+    """Late-night collections fails INV-004, while inbound support passes."""
     pipeline = AuditPipeline()
     base_turns = [CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance.")]
 

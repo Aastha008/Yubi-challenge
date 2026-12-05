@@ -1,18 +1,18 @@
-"""Two-tier high-throughput voice audit pipeline with backpressure."""
+"""Two-tier voice audit pipeline with bounded queue backpressure."""
 
 from src.pipeline.engine import AuditPipeline, BatchAuditOutput
-from src.pipeline.tier1 import PRIORITY_P0, PRIORITY_P1, PRIORITY_P2, Tier1Decision, Tier1Sieve
-from src.pipeline.tier2 import AsyncTier2WorkerPool, BackpressureMetrics, Tier2SemanticEvaluator
+from src.pipeline.tier1 import PRIORITY_P0, PRIORITY_P1, PRIORITY_P2, Tier1Checker, Tier1Decision
+from src.pipeline.tier2 import QueueStats, Tier2Evaluator, Tier2WorkerPool
 
 __all__ = [
-    "AsyncTier2WorkerPool",
     "AuditPipeline",
-    "BackpressureMetrics",
     "BatchAuditOutput",
     "PRIORITY_P0",
     "PRIORITY_P1",
     "PRIORITY_P2",
+    "QueueStats",
+    "Tier1Checker",
     "Tier1Decision",
-    "Tier1Sieve",
-    "Tier2SemanticEvaluator",
+    "Tier2Evaluator",
+    "Tier2WorkerPool",
 ]

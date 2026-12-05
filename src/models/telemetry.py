@@ -1,4 +1,4 @@
-"""Voice call telemetry data models with ASR, prosody, and tool-trace context."""
+"""Call telemetry models including ASR, prosody, and backend tool calls."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class CallDomain(str, Enum):
-    """Supported autonomous fintech voice agent domains."""
+    """Voice agent business domains."""
 
     COLLECTIONS = "COLLECTIONS"
     KYC = "KYC"
@@ -18,7 +18,7 @@ class CallDomain(str, Enum):
 
 
 class SpeakerRole(str, Enum):
-    """Diarized speaker identity per voice turn."""
+    """Speaker label for a conversation turn."""
 
     AGENT = "AGENT"
     USER = "USER"
@@ -26,7 +26,7 @@ class SpeakerRole(str, Enum):
 
 
 class ToolCallStatus(str, Enum):
-    """Execution outcome of an agent backend tool invocation."""
+    """Status returned by a backend tool call."""
 
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
@@ -34,7 +34,7 @@ class ToolCallStatus(str, Enum):
 
 
 class ASRMetadata(BaseModel):
-    """Automatic Speech Recognition quality and lattice metadata."""
+    """ASR confidence and language metadata for a turn."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -46,7 +46,7 @@ class ASRMetadata(BaseModel):
 
 
 class ProsodyMetadata(BaseModel):
-    """Turn-level acoustic, interruption, and prosody signals."""
+    """Audio interruption and pace signals for a turn."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -59,7 +59,7 @@ class ProsodyMetadata(BaseModel):
 
 
 class ToolCallTrace(BaseModel):
-    """Authoritative backend tool invocation captured during a call turn."""
+    """Backend tool call recorded during a turn."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -72,7 +72,7 @@ class ToolCallTrace(BaseModel):
 
 
 class CallTurn(BaseModel):
-    """Single streaming or finalized diarized turn in a voice conversation."""
+    """Single diarized turn in a call."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -88,7 +88,7 @@ class CallTurn(BaseModel):
 
 
 class PolicyContext(BaseModel):
-    """Regulatory and session-scoped policy constraints for a call."""
+    """Per-call rules and ground-truth context."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -104,7 +104,7 @@ class PolicyContext(BaseModel):
 
 
 class CallTrace(BaseModel):
-    """Complete multi-turn voice call artifact submitted to the audit pipeline."""
+    """Full multi-turn trace for one voice call."""
 
     model_config = ConfigDict(frozen=True)
 

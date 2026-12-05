@@ -1,4 +1,4 @@
-"""Numeric grounding and hallucination detector against authoritative tool outputs."""
+"""Compare numbers quoted by the agent against tool outputs."""
 
 from __future__ import annotations
 
@@ -6,12 +6,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from src.detectors.normalizer import NormalizedUtterance
+from src.detectors.normalizer import NormalizedText
 
 
 @dataclass(frozen=True)
 class GroundingDiscrepancy:
-    """Detected mismatch or ungrounded numeric figure in an agent utterance."""
+    """Mismatch or unsupported number quoted by the agent."""
 
     field_name: str
     quoted_value: float
@@ -92,11 +92,11 @@ def _lookup_expected(field_name: str, ground_truth: dict[str, Any]) -> float | N
     return None
 
 
-def check_numeric_grounding(
-    norm: NormalizedUtterance,
+def check_quoted_numbers(
+    norm: NormalizedText,
     ground_truth: dict[str, Any],
 ) -> list[GroundingDiscrepancy]:
-    """Compare agent-quoted numeric figures against authoritative tool-call ground truth."""
+    """Check agent-quoted amounts and rates against tool outputs."""
     text = norm.hinglish_augmented_text
     discrepancies: list[GroundingDiscrepancy] = []
     seen_fields: set[str] = set()
@@ -117,7 +117,7 @@ def check_numeric_grounding(
                             field_name=field_name,
                             quoted_value=val,
                             expected_value=None,
-                            reason=f"Quoted {field_name}={val} with no authoritative tool-call ground truth",
+                            reason=f"Quoted {field_name}={val} without matching tool data",
                             tolerance=0.0,
                         )
                     )
@@ -132,8 +132,8 @@ def check_numeric_grounding(
                             quoted_value=val,
                             expected_value=expected,
                             reason=(
-                                f"Quoted {field_name}={val} deviates from authoritative "
-                                f"ground truth {expected} (tolerance +/-{tol:.2f})"
+                                f"Quoted {field_name}={val} differs from tool output "
+                                f"{expected} (tolerance +/-{tol:.2f})"
                             ),
                             tolerance=tol,
                         )

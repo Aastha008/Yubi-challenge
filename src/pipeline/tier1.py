@@ -1,4 +1,4 @@
-"""Tier-1 deterministic sieve execution and escalation routing."""
+"""Fast Tier-1 checks and escalation routing."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ from src.invariants.fsm import ComplianceFSMVerifier, Tier1TraceState
 from src.models.audit import Severity
 from src.models.telemetry import CallTrace
 
-PRIORITY_P0 = 0  # Critical violation, prompt injection, or coercion suspect
-PRIORITY_P1 = 1  # Low ASR confidence or long-call semantic drift check
-PRIORITY_P2 = 2  # Deterministic baseline random sample
+PRIORITY_P0 = 0  # Critical flag, prompt injection, or coercion risk
+PRIORITY_P1 = 1  # Low ASR confidence or long-call drift check
+PRIORITY_P2 = 2  # Routine random sample
 
 
 @dataclass(frozen=True)
 class Tier1Decision:
-    """Output of the Tier-1 fast sieve including Tier-2 escalation routing."""
+    """Result from Tier-1 checks plus whether the call needs Tier-2 review."""
 
     trace_state: Tier1TraceState
     should_escalate: bool
@@ -25,15 +25,15 @@ class Tier1Decision:
     escalation_reason: str
 
 
-class Tier1Sieve:
-    """Sub-millisecond deterministic FSM, PII, grounding, and routing sieve."""
+class Tier1Checker:
+    """Runs fast FSM, PII, numeric grounding, and routing checks."""
 
     def __init__(self, policy: CompiledPolicy) -> None:
         self._policy = policy
         self._verifier = ComplianceFSMVerifier(policy)
 
     def evaluate(self, call: CallTrace) -> Tier1Decision:
-        state = self._verifier.verify_tier1(call)
+        state = self._verifier.check_call(call)
         reasons = list(state.suspicious_escalation_reasons)
 
         has_critical = any(v.severity == Severity.CRITICAL for v in state.violations)
@@ -59,7 +59,7 @@ class Tier1Sieve:
                 escalation_reason="; ".join(reasons),
             )
 
-        # Deterministic hash-based baseline sampling (idempotent across replays)
+        # Hash-based sampling keeps baseline audits repeatable across replays
         sample_cutoff = int(self._policy.thresholds.tier2_random_sample_rate * 1000)
         bucket = zlib.crc32(call.call_id.encode("utf-8")) % 1000
         if bucket < sample_cutoff:

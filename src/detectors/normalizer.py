@@ -1,4 +1,4 @@
-"""ASR-noise, homophone, split-digit, and Hinglish code-switching normalizer."""
+"""ASR text cleanup for homophones, split digits, and Hinglish phrases."""
 
 from __future__ import annotations
 
@@ -108,21 +108,21 @@ _SPOKEN_PAN_RE = re.compile(
 
 
 @dataclass(frozen=True)
-class NormalizedUtterance:
-    """Normalized representation of an ASR-corrupted utterance."""
+class NormalizedText:
+    """Cleaned text forms produced from raw ASR output."""
 
     original: str
     normalized_text: str
     digits_collapsed_text: str
     hinglish_augmented_text: str
-    consonant_skeleton: str
+    phonetic_key: str
 
 
 @lru_cache(maxsize=8192)
-def consonant_skeleton(text: str) -> str:
-    """Compute a compact phonetic consonant skeleton for fuzzy ASR recovery."""
+def phonetic_key(text: str) -> str:
+    """Build a compact consonant key for fuzzy ASR matching."""
     cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
-    # Collapse repeated chars and strip non-leading vowels inside words
+    # Collapse repeated letters and drop non-leading vowels
     tokens: list[str] = []
     for tok in cleaned.split():
         if tok.isdigit():
@@ -136,8 +136,8 @@ def consonant_skeleton(text: str) -> str:
     return " ".join(tokens)
 
 
-def reconstruct_spoken_digits(text: str) -> str:
-    """Collapse spoken digit words and spaced digits into contiguous numeric tokens."""
+def collapse_spoken_digits(text: str) -> str:
+    """Join spoken digit words and spaced digits back into plain numbers."""
     # First reconstruct spoken PAN patterns like "a b c d e one two three four f"
     def _pan_repl(match: re.Match[str]) -> str:
         prefix = "".join(match.group(i).upper() for i in range(1, 6))
@@ -223,32 +223,31 @@ def reconstruct_spoken_digits(text: str) -> str:
     return rejoined
 
 
-def fuzzy_contains_phrase(text: str, phrase: str, threshold: int = 82) -> bool:
-    """Return True if phrase appears in text via exact or phonetic/WER-tolerant match."""
+def has_fuzzy_phrase(text: str, phrase: str, threshold: int = 82) -> bool:
+    """Check whether phrase appears in text, allowing for ASR typos."""
     norm_text = text.lower()
     norm_phrase = phrase.lower()
     if norm_phrase in norm_text:
         return True
     if fuzz.partial_ratio(norm_phrase, norm_text) >= threshold:
         return True
-    skel_text = consonant_skeleton(norm_text)
-    skel_phrase = consonant_skeleton(norm_phrase)
+    skel_text = phonetic_key(norm_text)
+    skel_phrase = phonetic_key(norm_phrase)
     if skel_phrase and len(skel_phrase) >= 4 and fuzz.partial_ratio(skel_phrase, skel_text) >= threshold:
         return True
     return False
 
 
 @lru_cache(maxsize=8192)
-def normalize_asr_text(text: str) -> NormalizedUtterance:
-    """Normalize ASR transcript for homophones, split digits, and Hinglish code-switching."""
+def clean_asr_text(text: str) -> NormalizedText:
+    """Clean up ASR homophones, split digits, and Hinglish terms."""
     lowered = re.sub(r"\s+", " ", text.strip().lower())
     for pattern, repl in _HOMOPHONE_REPLACEMENTS:
         lowered = pattern.sub(repl, lowered)
 
-    digits_collapsed = reconstruct_spoken_digits(lowered)
+    digits_collapsed = collapse_spoken_digits(lowered)
 
-    # Also collapse spaced-out single uppercase/lowercase letters in PAN-like strings
-    # e.g. "a b c d e 1234 f" -> "abcde1234f"
+    # Join spaced single letters in spoken PAN patterns like "a b c d e 1234 f"
     digits_collapsed = re.sub(
         r"\b([a-z])\s+([a-z])\s+([a-z])\s+([a-z])\s+([a-z])\s+(\d{4})\s+([a-z])\b",
         lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{m.group(4)}{m.group(5)}{m.group(6)}{m.group(7)}".upper(),
@@ -265,10 +264,10 @@ def normalize_asr_text(text: str) -> NormalizedUtterance:
     if hinglish_cues:
         augmented = f"{digits_collapsed} {' '.join(hinglish_cues)}"
 
-    return NormalizedUtterance(
+    return NormalizedText(
         original=text,
         normalized_text=lowered,
         digits_collapsed_text=digits_collapsed,
         hinglish_augmented_text=augmented,
-        consonant_skeleton=consonant_skeleton(augmented),
+        phonetic_key=phonetic_key(augmented),
     )

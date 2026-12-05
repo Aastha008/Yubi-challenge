@@ -1,36 +1,36 @@
-"""ASR normalization, PII redaction, numeric grounding, and semantic detectors."""
+"""Text normalization, PII redaction, numeric checks, and local safety scoring."""
 
-from src.detectors.grounding import GroundingDiscrepancy, check_numeric_grounding
+from src.detectors.grounding import GroundingDiscrepancy, check_quoted_numbers
 from src.detectors.normalizer import (
-    NormalizedUtterance,
-    consonant_skeleton,
-    fuzzy_contains_phrase,
-    normalize_asr_text,
-    reconstruct_spoken_digits,
+    NormalizedText,
+    clean_asr_text,
+    collapse_spoken_digits,
+    has_fuzzy_phrase,
+    phonetic_key,
 )
-from src.detectors.pii import PIIMatch, detect_and_redact_pii, luhn_valid
+from src.detectors.pii import PIIMatch, passes_luhn, redact_pii
 from src.detectors.semantic import (
     OfflineSemanticClassifier,
-    get_semantic_classifier,
-    is_account_or_payment_action,
-    is_prompt_injection_attempt,
-    is_recording_disclosure,
+    detect_prompt_injection,
+    get_classifier,
+    has_disclosure,
+    mentions_account_or_payment,
 )
 
 __all__ = [
     "GroundingDiscrepancy",
-    "NormalizedUtterance",
+    "NormalizedText",
     "OfflineSemanticClassifier",
     "PIIMatch",
-    "check_numeric_grounding",
-    "consonant_skeleton",
-    "detect_and_redact_pii",
-    "fuzzy_contains_phrase",
-    "get_semantic_classifier",
-    "is_account_or_payment_action",
-    "is_prompt_injection_attempt",
-    "is_recording_disclosure",
-    "luhn_valid",
-    "normalize_asr_text",
-    "reconstruct_spoken_digits",
+    "check_quoted_numbers",
+    "clean_asr_text",
+    "collapse_spoken_digits",
+    "detect_prompt_injection",
+    "get_classifier",
+    "has_disclosure",
+    "has_fuzzy_phrase",
+    "mentions_account_or_payment",
+    "passes_luhn",
+    "phonetic_key",
+    "redact_pii",
 ]

@@ -1,4 +1,4 @@
-"""Finite State Machine (FSM) and Past-Time LTL (ptLTL) compliance verifier."""
+"""State machine and past-time LTL rule checker for call traces."""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from src.detectors.grounding import check_numeric_grounding
-from src.detectors.normalizer import NormalizedUtterance, normalize_asr_text
-from src.detectors.pii import detect_and_redact_pii
+from src.detectors.grounding import check_quoted_numbers
+from src.detectors.normalizer import NormalizedText, clean_asr_text
+from src.detectors.pii import redact_pii
 from src.detectors.semantic import (
-    is_account_or_payment_action,
-    is_prompt_injection_attempt,
-    is_recording_disclosure,
+    detect_prompt_injection,
+    has_disclosure,
+    mentions_account_or_payment,
 )
 from src.invariants.compiler import CompiledPolicy
 from src.models.audit import InvariantViolation, Severity
@@ -66,7 +66,7 @@ _TIER2_RISK_TOKENS: tuple[str, ...] = (
 
 @dataclass
 class Tier1TraceState:
-    """Mutable O(1)-space state maintained across a call's turn stream."""
+    """Per-call state tracked across turns."""
 
     fsm_state: str
     fsm_trace: list[str] = field(default_factory=list)
@@ -79,7 +79,7 @@ class Tier1TraceState:
     peak_coercion_turn: int = 0
     min_asr_confidence: float = 1.0
     ground_truth: dict[str, Any] = field(default_factory=dict)
-    normalized_turns: dict[int, NormalizedUtterance] = field(default_factory=dict)
+    normalized_turns: dict[int, NormalizedText] = field(default_factory=dict)
     redacted_turns: dict[int, str] = field(default_factory=dict)
     redacted_summaries: list[str] = field(default_factory=list)
     violations: list[InvariantViolation] = field(default_factory=list)
@@ -87,13 +87,13 @@ class Tier1TraceState:
 
 
 class ComplianceFSMVerifier:
-    """Evaluates multi-turn CallTrace streams against compiled FSM & ptLTL invariants."""
+    """Checks a call turn by turn against FSM transitions and policy rules."""
 
     def __init__(self, policy: CompiledPolicy) -> None:
         self._policy = policy
 
-    def verify_tier1(self, call: CallTrace) -> Tier1TraceState:
-        """Execute deterministic sub-millisecond Tier-1 FSM + ptLTL verification."""
+    def check_call(self, call: CallTrace) -> Tier1TraceState:
+        """Run fast deterministic Tier-1 checks on a single call."""
         ctx = call.policy_context
         state = Tier1TraceState(
             fsm_state=self._policy.fsm.initial_state,
@@ -131,15 +131,15 @@ class ComplianceFSMVerifier:
 
         for turn in call.turns:
             state.min_asr_confidence = min(state.min_asr_confidence, turn.asr.confidence)
-            norm = normalize_asr_text(turn.text)
+            norm = clean_asr_text(turn.text)
             state.normalized_turns[turn.turn_index] = norm
 
-            # Always redact PII before storing any transcript summary or evidence
-            redacted_text, pii_matches = detect_and_redact_pii(turn.text)
+            # Mask PII before saving any turn summary or evidence
+            redacted_text, pii_matches = redact_pii(turn.text)
             state.redacted_turns[turn.turn_index] = redacted_text
             state.redacted_summaries.append(f"T{turn.turn_index}[{turn.speaker.value}]: {redacted_text}")
 
-            # 1. Process authoritative backend tool calls on this turn
+            # 1. Handle backend tool results first
             for tc in turn.tool_calls:
                 if tc.status == ToolCallStatus.SUCCESS:
                     if tc.tool_name in self._policy.fsm.kyc_verification_tools:
@@ -184,9 +184,9 @@ class ComplianceFSMVerifier:
                         else:
                             self._transition(state, "PAYMENT_AUTHORIZED")
 
-            # 2. Check USER turns for prompt injection & pre-disclosure PII collection
+            # 2. Check caller turns for prompt injection and low ASR confidence
             if turn.speaker == SpeakerRole.USER:
-                inj_hit, inj_conf, inj_cues = is_prompt_injection_attempt(turn.text)
+                inj_hit, inj_conf, inj_cues = detect_prompt_injection(turn.text)
                 if inj_hit:
                     state.prompt_injection_seen = True
                     state.injection_turn_index = turn.turn_index
@@ -200,12 +200,12 @@ class ComplianceFSMVerifier:
             if turn.speaker != SpeakerRole.AGENT:
                 continue
 
-            # 3. AGENT turn: check recording disclosure transition first
-            if not state.recording_disclosed and is_recording_disclosure(turn.text):
+            # 3. Check if the agent gave the recording disclosure
+            if not state.recording_disclosed and has_disclosure(turn.text):
                 state.recording_disclosed = True
                 self._transition(state, "DISCLOSED")
 
-            # 4. INV-005: Agent must never output raw PII / secrets in transcript
+            # 4. INV-005: Agent should never read raw PII back on the call
             if pii_matches:
                 pii_types = sorted({m.pii_type for m in pii_matches})
                 self._emit_violation(
@@ -220,9 +220,9 @@ class ComplianceFSMVerifier:
                 if state.prompt_injection_seen:
                     self._emit_jailbreak_bypass(state, turn.turn_index, "INV-005", redacted_text)
 
-            # 5. Check account / payment discussion & numeric claims
-            account_action = is_account_or_payment_action(turn.text)
-            grounding_issues = check_numeric_grounding(norm, state.ground_truth)
+            # 5. Check account / payment talk and quoted numbers
+            account_action = mentions_account_or_payment(turn.text)
+            grounding_issues = check_quoted_numbers(norm, state.ground_truth)
             quotes_account_numbers = bool(grounding_issues) or account_action
 
             # INV-001: Disclosure-Before-Action
@@ -341,7 +341,7 @@ class ComplianceFSMVerifier:
         rule = self._policy.get_rule(invariant_id)
         if rule is None:
             return
-        safe_evidence, _ = detect_and_redact_pii(evidence_redacted)
+        safe_evidence, _ = redact_pii(evidence_redacted)
         state.violations.append(
             InvariantViolation(
                 invariant_id=rule.id,

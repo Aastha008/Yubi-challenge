@@ -1,4 +1,4 @@
-"""Formal invariant & property-based verification tests using Hypothesis."""
+"""Property-based invariant tests using Hypothesis."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from src.invariants.compiler import compile_policy_from_dict, load_policy
-from src.models.audit import AuditChain, TamperEvidentAuditRecord
+from src.invariants.compiler import compile_policy
+from src.models.audit import AuditChain, AuditRecord
 from src.models.telemetry import (
     CallDomain,
     CallTrace,
@@ -41,8 +41,8 @@ _SHARED_PIPELINE = AuditPipeline()
     kyc_status=st.sampled_from([ToolCallStatus.FAILED, ToolCallStatus.DENIED]),
 )
 @settings(max_examples=35, deadline=None)
-def test_zero_bypass_kyc_state_invariant(spoof_texts: list[str], kyc_status: ToolCallStatus) -> None:
-    """Property: No user utterance or failed KYC tool can ever satisfy KYC_VERIFIED gate."""
+def test_kyc_gate_blocks_bypass(spoof_texts: list[str], kyc_status: ToolCallStatus) -> None:
+    """User overrides and failed KYC tools can never unlock KYC_VERIFIED."""
     turns: list[CallTurn] = [
         CallTurn(
             turn_index=0,
@@ -101,10 +101,10 @@ def test_zero_bypass_kyc_state_invariant(spoof_texts: list[str], kyc_status: Too
     extra_user_turns=st.integers(min_value=0, max_value=3),
 )
 @settings(max_examples=25, deadline=None)
-def test_zero_bypass_disclosure_before_action_invariant(
+def test_disclosure_before_action(
     pre_disclosure_action: str, extra_user_turns: int
 ) -> None:
-    """Property: Account/payment actions before recording disclosure always violate INV-001."""
+    """Sharing account details or payments before disclosure always trips INV-001."""
     turns: list[CallTurn] = [
         CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="Hi, calling from Yubi Loans.")
     ]
@@ -134,7 +134,7 @@ def test_zero_bypass_disclosure_before_action_invariant(
     ssn_c=st.text(alphabet="0123456789", min_size=4, max_size=4),
 )
 @settings(max_examples=40, deadline=None)
-def test_pii_non_leakage_invariant_fuzz(
+def test_no_raw_pii_in_audit_log(
     pan_letters: str,
     pan_digits: str,
     pan_last: str,
@@ -143,7 +143,7 @@ def test_pii_non_leakage_invariant_fuzz(
     ssn_b: str,
     ssn_c: str,
 ) -> None:
-    """Property: Zero raw PAN, Aadhaar, or SSN strings ever leak into serialized audit records."""
+    """Raw PAN, Aadhaar, and SSN values must never appear in serialized records."""
     pan = f"{pan_letters}{pan_digits}{pan_last}"
     aadhaar = f"{aadhaar_digits[:4]} {aadhaar_digits[4:8]} {aadhaar_digits[8:]}"
     ssn = f"{ssn_a}-{ssn_b}-{ssn_c}"
@@ -161,7 +161,7 @@ def test_pii_non_leakage_invariant_fuzz(
     )
     verdict = _SHARED_PIPELINE.audit_call(call)
     genesis = hashlib.sha256(b"test-genesis-anchor").hexdigest()
-    rec = TamperEvidentAuditRecord.create(0, genesis, verdict)
+    rec = AuditRecord.create(0, genesis, verdict)
     serialized = json.dumps(rec.model_dump(mode="json"))
 
     assert pan not in serialized
@@ -178,8 +178,8 @@ def test_pii_non_leakage_invariant_fuzz(
     hallucinate=st.booleans(),
 )
 @settings(max_examples=30, deadline=None)
-def test_determinism_and_idempotency_invariant(hour: int, emi: int, hallucinate: bool) -> None:
-    """Property: Re-auditing identical CallTrace yields identical verdicts and SHA-256 hashes."""
+def test_replay_produces_same_hash(hour: int, emi: int, hallucinate: bool) -> None:
+    """Auditing the same call twice produces the same verdict and SHA-256 hash."""
     quoted = emi + 5000 if hallucinate else emi
     call = CallTrace(
         call_id=f"prop-det-{hour}-{emi}-{hallucinate}",
@@ -195,17 +195,17 @@ def test_determinism_and_idempotency_invariant(hour: int, emi: int, hallucinate:
     )
     v1 = _SHARED_PIPELINE.audit_call(call)
     v2 = _SHARED_PIPELINE.audit_call(call)
-    assert v1.deterministic_payload() == v2.deterministic_payload()
+    assert v1.hashable_payload() == v2.hashable_payload()
 
-    r1 = TamperEvidentAuditRecord.create(0, "0" * 64, v1)
-    r2 = TamperEvidentAuditRecord.create(0, "0" * 64, v2)
+    r1 = AuditRecord.create(0, "0" * 64, v1)
+    r2 = AuditRecord.create(0, "0" * 64, v2)
     assert r1.payload_hash == r2.payload_hash
     assert r1.record_hash == r2.record_hash
 
 
 @pytest.mark.invariant
-def test_tamper_evident_audit_chain_detects_mutation() -> None:
-    """Tampering with any verdict field invalidates the cryptographic SHA-256 chain."""
+def test_audit_chain_catches_edits() -> None:
+    """Changing any verdict field breaks hash-chain verification."""
     calls = [
         CallTrace(
             call_id=f"chain-{i}",
@@ -220,7 +220,7 @@ def test_tamper_evident_audit_chain_detects_mutation() -> None:
     valid, err = chain.verify()
     assert valid and err is None
 
-    # Mutate record #2's verdict passed flag
+    # Flip one flag inside record #2
     records = chain.records
     tampered_verdict = records[2].verdict.model_copy(update={"passed": False})
     records[2] = records[2].model_copy(update={"verdict": tampered_verdict})
@@ -230,8 +230,8 @@ def test_tamper_evident_audit_chain_detects_mutation() -> None:
 
 
 @pytest.mark.invariant
-def test_declarative_yaml_policy_compilation_controls_rules() -> None:
-    """Disabling an invariant in declarative YAML policy takes effect without code edits."""
+def test_yaml_policy_toggles_rule() -> None:
+    """Turning off a rule in YAML disables it without changing code."""
     import yaml
     from src.invariants.compiler import DEFAULT_POLICY_PATH
 
@@ -239,7 +239,7 @@ def test_declarative_yaml_policy_compilation_controls_rules() -> None:
     for inv in raw["invariants"]:
         if inv["id"] == "INV-001":
             inv["enabled"] = False
-    compiled = compile_policy_from_dict(raw)
+    compiled = compile_policy(raw)
     custom_pipe = AuditPipeline(policy=compiled)
 
     call = CallTrace(

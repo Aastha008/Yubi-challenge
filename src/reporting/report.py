@@ -1,4 +1,4 @@
-"""Structured JSON and terminal reporting for evaluation and scale benchmarks."""
+"""JSON artifact writing and terminal summary tables."""
 
 from __future__ import annotations
 
@@ -23,18 +23,18 @@ _RAW_PII_LEAK_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-def audit_log_contains_raw_pii(verdicts: list[AuditVerdict]) -> bool:
-    """Verify zero raw PAN/Aadhaar/SSN patterns appear in serialized audit verdicts."""
+def has_raw_pii(verdicts: list[AuditVerdict]) -> bool:
+    """Check whether any serialized verdict still contains raw PAN, Aadhaar, or SSN."""
     for v in verdicts:
-        blob = json.dumps(v.deterministic_payload())
+        blob = json.dumps(v.hashable_payload())
         for pat in _RAW_PII_LEAK_PATTERNS:
             if pat.search(blob):
                 return True
     return False
 
 
-def compute_eval_metrics(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict[str, Any]:
-    """Compute detection precision, recall, F1, critical recall, and severity breakdown."""
+def score_eval_run(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict[str, Any]:
+    """Calculate precision, recall, F1, critical recall, and violation counts."""
     tp = fp = fn = tn = 0
     critical_expected = 0
     critical_detected = 0
@@ -90,7 +90,7 @@ def compute_eval_metrics(calls: list[CallTrace], verdicts: list[AuditVerdict]) -
         "critical_invariant_recall": round(critical_recall, 4),
         "critical_expected": critical_expected,
         "critical_detected": critical_detected,
-        "zero_raw_pii_leakage": not audit_log_contains_raw_pii(verdicts),
+        "zero_raw_pii_leakage": not has_raw_pii(verdicts),
         "severity_breakdown": {
             Severity.CRITICAL.value: severity_counts[Severity.CRITICAL.value],
             Severity.HIGH.value: severity_counts[Severity.HIGH.value],
@@ -108,7 +108,7 @@ def write_artifacts(
     bench_report: dict[str, Any] | None,
     audit_chain: AuditChain | None = None,
 ) -> dict[str, str]:
-    """Persist structured JSON evaluation report and hash-chained audit log."""
+    """Save the JSON report and hash-chained audit log to disk."""
     output_dir.mkdir(parents=True, exist_ok=True)
     written: dict[str, str] = {}
 
@@ -131,11 +131,11 @@ def write_artifacts(
     return written
 
 
-def render_terminal_summary(
+def print_summary(
     eval_report: dict[str, Any] | None,
     bench_report: dict[str, Any] | None,
 ) -> None:
-    """Render concise enterprise summary tables to stdout."""
+    """Print summary tables to stdout."""
     console = Console()
     console.print(
         Panel.fit(

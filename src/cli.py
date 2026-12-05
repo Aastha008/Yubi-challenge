@@ -1,4 +1,4 @@
-"""CLI entrypoint for adversarial evaluation, scale benchmark, and end-to-end verification."""
+"""CLI entrypoint for running evaluation, benchmarks, or both."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import argparse
 import logging
 from pathlib import Path
 
-from src.benchmark.runner import run_evaluation, run_scale_benchmark
+from src.benchmark.runner import run_benchmark, run_eval
 from src.logging_utils import get_logger, log_event
-from src.reporting.report import render_terminal_summary, write_artifacts
+from src.reporting.report import print_summary, write_artifacts
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -20,14 +20,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     for name in ("eval", "benchmark", "run-all"):
         p = sub.add_parser(name)
-        p.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
-        p.add_argument("--output-dir", type=Path, default=Path("artifacts"), help="Output artifact directory")
-        p.add_argument("--log-level", type=str, default="WARNING", help="Structured JSON log level")
+        p.add_argument("--seed", type=int, default=42, help="Random seed")
+        p.add_argument("--output-dir", type=Path, default=Path("artifacts"), help="Output directory")
+        p.add_argument("--log-level", type=str, default="WARNING", help="Log level")
         if name in ("eval", "run-all"):
-            p.add_argument("--eval-calls", type=int, default=400, help="Number of adversarial evaluation calls")
+            p.add_argument("--eval-calls", type=int, default=400, help="Calls to evaluate")
         if name in ("benchmark", "run-all"):
-            p.add_argument("--calls", type=int, default=10000, help="Number of burst benchmark calls")
-            p.add_argument("--workers", type=int, default=8, help="Async Tier-2 worker pool size")
+            p.add_argument("--calls", type=int, default=10000, help="Calls for burst benchmark")
+            p.add_argument("--workers", type=int, default=8, help="Tier-2 async worker count")
     return parser
 
 
@@ -41,11 +41,11 @@ def main(argv: list[str] | None = None) -> int:
     chain = None
 
     if args.command in ("eval", "run-all"):
-        eval_report, chain = run_evaluation(num_calls=args.eval_calls, seed=args.seed)
+        eval_report, chain = run_eval(num_calls=args.eval_calls, seed=args.seed)
         log_event(logger, logging.INFO, "Evaluation complete", f1=eval_report["f1_score"])
 
     if args.command in ("benchmark", "run-all"):
-        bench_report, bench_chain = run_scale_benchmark(
+        bench_report, bench_chain = run_benchmark(
             num_calls=args.calls,
             seed=args.seed,
             num_workers=args.workers,
@@ -59,10 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     written = write_artifacts(args.output_dir, eval_report, bench_report, audit_chain=chain)
-    render_terminal_summary(eval_report, bench_report)
+    print_summary(eval_report, bench_report)
     print(f"Artifacts written: {written}")
 
-    # Enforce hard safety & SLA gates on exit
+    # Exit non-zero if any safety or throughput gate fails
     if eval_report is not None:
         if eval_report["critical_invariant_recall"] < 1.0:
             return 2

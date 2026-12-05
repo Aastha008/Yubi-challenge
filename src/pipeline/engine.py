@@ -1,4 +1,4 @@
-"""End-to-end Two-Tier Audit Pipeline orchestrating Tier-1, Tier-2, and Hash Chain."""
+"""Main audit pipeline connecting Tier-1, Tier-2, and the hash chain."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from src.models.audit import (
     Severity,
 )
 from src.models.telemetry import CallTrace
-from src.pipeline.tier1 import Tier1Decision, Tier1Sieve
-from src.pipeline.tier2 import AsyncTier2WorkerPool, BackpressureMetrics, Tier2SemanticEvaluator
+from src.pipeline.tier1 import Tier1Checker, Tier1Decision
+from src.pipeline.tier2 import QueueStats, Tier2Evaluator, Tier2WorkerPool
 
 
-def _deduplicate_violations(violations: list[InvariantViolation]) -> list[InvariantViolation]:
-    """Deduplicate identical (invariant_id, turn_index) keeping highest confidence."""
+def _dedupe_violations(violations: list[InvariantViolation]) -> list[InvariantViolation]:
+    """Keep only the highest-confidence hit for each (invariant, turn)."""
     best: dict[tuple[str, int], InvariantViolation] = {}
     for v in violations:
         key = (v.invariant_id, v.turn_index)
@@ -33,7 +33,7 @@ def _deduplicate_violations(violations: list[InvariantViolation]) -> list[Invari
     return sorted(best.values(), key=lambda x: (-SEVERITY_ORDER[x.severity], x.turn_index, x.invariant_id))
 
 
-def _compute_risk_score(violations: list[InvariantViolation]) -> tuple[float, Severity | None]:
+def _calc_risk_score(violations: list[InvariantViolation]) -> tuple[float, Severity | None]:
     if not violations:
         return 0.0, None
     weights = {
@@ -50,18 +50,18 @@ def _compute_risk_score(violations: list[InvariantViolation]) -> tuple[float, Se
 
 @dataclass
 class BatchAuditOutput:
-    """Result of auditing a batch or stream of calls."""
+    """Output returned after auditing a batch of calls."""
 
     verdicts: list[AuditVerdict]
     audit_chain: AuditChain
     chain_valid: bool
     chain_error: str | None
-    tier2_metrics: BackpressureMetrics
+    tier2_metrics: QueueStats
     wall_time_sec: float
 
 
 class AuditPipeline:
-    """Production two-tier voice safety auditing pipeline."""
+    """Two-tier voice safety auditing pipeline."""
 
     def __init__(
         self,
@@ -69,8 +69,8 @@ class AuditPipeline:
         semantic_adapter: BaseSemanticAdapter | None = None,
     ) -> None:
         self.policy = policy or load_policy()
-        self.tier1 = Tier1Sieve(self.policy)
-        self.tier2 = Tier2SemanticEvaluator(self.policy, semantic_adapter=semantic_adapter)
+        self.tier1 = Tier1Checker(self.policy)
+        self.tier2 = Tier2Evaluator(self.policy, semantic_adapter=semantic_adapter)
 
     def _build_verdict(
         self,
@@ -81,8 +81,8 @@ class AuditPipeline:
         tier1_ms: float,
         tier2_ms: float,
     ) -> AuditVerdict:
-        merged = _deduplicate_violations(decision.trace_state.violations + tier2_violations)
-        risk_score, highest = _compute_risk_score(merged)
+        merged = _dedupe_violations(decision.trace_state.violations + tier2_violations)
+        risk_score, highest = _calc_risk_score(merged)
         return AuditVerdict(
             call_id=call.call_id,
             passed=len(merged) == 0,
@@ -101,7 +101,7 @@ class AuditPipeline:
         )
 
     def audit_call(self, call: CallTrace) -> AuditVerdict:
-        """Synchronously and deterministically audit a single CallTrace."""
+        """Audit one call synchronously."""
         t0 = time.perf_counter()
         decision = self.tier1.evaluate(call)
         t1 = time.perf_counter()
@@ -111,7 +111,7 @@ class AuditPipeline:
         tier2_ms = 0.0
         if decision.should_escalate:
             t2_start = time.perf_counter()
-            tier2_violations = self.tier2.evaluate_call(call, decision.trace_state)
+            tier2_violations = self.tier2.score_call(call, decision.trace_state)
             tier2_ms = (time.perf_counter() - t2_start) * 1000.0
 
         return self._build_verdict(
@@ -123,7 +123,7 @@ class AuditPipeline:
             tier2_ms=tier2_ms,
         )
 
-    async def audit_stream_async(
+    async def audit_batch_async(
         self,
         calls: Sequence[CallTrace],
         num_workers: int = 4,
@@ -133,9 +133,9 @@ class AuditPipeline:
         circuit_latency_ms: float = 50.0,
         offload_tier2_threads: bool = False,
     ) -> BatchAuditOutput:
-        """Audit a concurrent burst of calls through Tier-1 + bounded async Tier-2 pool."""
+        """Audit a batch of calls concurrently using Tier-1 and the Tier-2 queue."""
         t_start = time.perf_counter()
-        pool = AsyncTier2WorkerPool(
+        pool = Tier2WorkerPool(
             evaluator=self.tier2,
             num_workers=num_workers,
             max_queue_size=max_queue_size,

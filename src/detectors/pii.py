@@ -1,16 +1,16 @@
-"""PII and secret detection & deterministic redaction guard."""
+"""PII detection and redaction helpers."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
-from src.detectors.normalizer import normalize_asr_text
+from src.detectors.normalizer import clean_asr_text
 
 
 @dataclass(frozen=True)
 class PIIMatch:
-    """Detected sensitive PII/secret span."""
+    """Matched sensitive token."""
 
     pii_type: str
     masked_placeholder: str
@@ -53,8 +53,8 @@ _MAYBE_SPOKEN_DIGITS_RE = re.compile(
 )
 
 
-def luhn_valid(number_str: str) -> bool:
-    """Validate payment card numbers using the Luhn checksum."""
+def passes_luhn(number_str: str) -> bool:
+    """Check whether a card number passes the Luhn checksum."""
     digits = [int(ch) for ch in number_str if ch.isdigit()]
     if not (13 <= len(digits) <= 19):
         return False
@@ -82,7 +82,7 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
     # 2. Payment cards (13-19 digits passing Luhn OR 16 digits)
     def _repl_card(m: re.Match[str]) -> str:
         raw_digits = re.sub(r"\D", "", m.group(1))
-        if len(raw_digits) == 16 or luhn_valid(raw_digits):
+        if len(raw_digits) == 16 or passes_luhn(raw_digits):
             matches.append(PIIMatch("PAYMENT_CARD", "[REDACTED_CARD]", "****CARD"))
             return "[REDACTED_CARD]"
         return m.group(0)
@@ -139,22 +139,17 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
     return working
 
 
-def detect_and_redact_pii(text: str) -> tuple[str, list[PIIMatch]]:
-    """Detect and redact sensitive PII/secrets across raw and ASR-collapsed forms.
-
-    Guarantees that neither raw tokens nor spoken-digit reconstructed PII tokens
-    survive in the returned redacted text.
-    """
+def redact_pii(text: str) -> tuple[str, list[PIIMatch]]:
+    """Find and mask PII across both raw text and collapsed spoken digits."""
     matches: list[PIIMatch] = []
-    # First redact raw text directly
     raw_redacted = _apply_redactions(text, matches)
 
-    # Skip ASR collapse second pass when no spoken digit words or digits exist
+    # Skip the second pass if there are no digits or spoken number words
     if not _MAYBE_SPOKEN_DIGITS_RE.search(raw_redacted) and not any(ch.isdigit() for ch in raw_redacted):
         return raw_redacted, matches
 
-    # Also check spoken-digit reconstructed version so spoken Aadhaar/PAN/OTP are caught
-    norm = normalize_asr_text(raw_redacted)
+    # Catch spoken Aadhaar, PAN, and OTP sequences too
+    norm = clean_asr_text(raw_redacted)
     collapsed_matches: list[PIIMatch] = []
     collapsed_redacted = _apply_redactions(norm.digits_collapsed_text, collapsed_matches)
 

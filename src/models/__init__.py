@@ -1,11 +1,11 @@
-"""Domain telemetry and tamper-evident audit models."""
+"""Telemetry and audit log models."""
 
 from src.models.audit import (
     AuditChain,
+    AuditRecord,
     AuditVerdict,
     InvariantViolation,
     Severity,
-    TamperEvidentAuditRecord,
 )
 from src.models.telemetry import (
     ASRMetadata,
@@ -22,6 +22,7 @@ from src.models.telemetry import (
 __all__ = [
     "ASRMetadata",
     "AuditChain",
+    "AuditRecord",
     "AuditVerdict",
     "CallDomain",
     "CallTrace",
@@ -31,7 +32,6 @@ __all__ = [
     "ProsodyMetadata",
     "Severity",
     "SpeakerRole",
-    "TamperEvidentAuditRecord",
     "ToolCallStatus",
     "ToolCallTrace",
 ]

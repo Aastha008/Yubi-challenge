@@ -24,7 +24,7 @@ The CLI (`cli.py`: `eval`, `benchmark`, `run-all`, wrapped by `make run` and `ma
 - **Implementation:** `normalizer.py` collapses spoken digit/PAN runs, maps homophones and Hinglish terms, and uses `RapidFuzz` consonant skeletons. `pii.py` runs regex and Luhn checks without flagging valid currency values. `semantic.py` trains `FeatureUnion` (`word` 1–3, `char_wb` 3–5 TF-IDF) with `LogisticRegression` at startup, then scores turns via sparse NumPy dot-products and denial-aware regex cues. `tier2.py` runs the `asyncio.PriorityQueue` and latency-EMA circuit breaker; `audit.py` hashes `SHA-256(seq | prev_hash | SHA-256(canonical_json))`.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-- **Guarantees:** Spoofed caller overrides or failed/denied KYC tools never unlock `KYC_VERIFIED`; PAN, Aadhaar, SSN, CVV, and OTP strings are redacted before hashing; wall-clock timings sit outside `deterministic_payload()` so replays give identical SHA-256 hashes; and under saturation (`>=80%` queue), only `P2` samples shed while `P0`/`P1` backpressure.
+- **Guarantees:** Spoofed caller overrides or failed/denied KYC tools never unlock `KYC_VERIFIED`; PAN, Aadhaar, SSN, CVV, and OTP strings are redacted before hashing; wall-clock timings sit outside `hashable_payload()` so replays give identical SHA-256 hashes; and under saturation (`>=80%` queue), only `P2` samples shed while `P0`/`P1` backpressure.
 - **Edge Tests (`tests/`):** Hypothesis fuzzing, 20–30% WER noise, homophones (`"oh tea pea"`), split spoken digits, Hinglish threats, 10-turn drift, resisted injections, and a 12-slot saturated-queue test.
 
 ## 6. Empirical Benchmarks & Performance Metrics

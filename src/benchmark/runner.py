@@ -1,4 +1,4 @@
-"""Evaluation and 100,000+ calls/day scale benchmark harness."""
+"""Evaluation and burst benchmark runners."""
 
 from __future__ import annotations
 
@@ -9,46 +9,46 @@ from typing import Any
 import numpy as np
 import psutil
 
-from src.adversarial.generator import generate_adversarial_corpus
+from src.adversarial.generator import make_test_calls
 from src.models.audit import AuditChain
 from src.pipeline.engine import AuditPipeline
-from src.reporting.report import compute_eval_metrics
+from src.reporting.report import score_eval_run
 
 
-def run_evaluation(num_calls: int = 400, seed: int = 42) -> tuple[dict[str, Any], AuditChain]:
-    """Run adversarial red-team evaluation and compute precision/recall/F1."""
+def run_eval(num_calls: int = 400, seed: int = 42) -> tuple[dict[str, Any], AuditChain]:
+    """Run the test suite of calls and compute precision, recall, and F1."""
     pipeline = AuditPipeline()
-    calls = generate_adversarial_corpus(num_calls=num_calls, seed=seed)
+    calls = make_test_calls(num_calls=num_calls, seed=seed)
     verdicts = [pipeline.audit_call(c) for c in calls]
 
     chain = AuditChain()
     chain.append_batch(verdicts)
     chain_valid, chain_err = chain.verify()
 
-    metrics = compute_eval_metrics(calls, verdicts)
+    metrics = score_eval_run(calls, verdicts)
     metrics["audit_chain_valid"] = chain_valid
     metrics["audit_chain_error"] = chain_err
     metrics["chain_head_hash"] = chain.head_hash
     return metrics, chain
 
 
-def run_scale_benchmark(
+def run_benchmark(
     num_calls: int = 10000,
     seed: int = 42,
     num_workers: int = 4,
     max_queue_size: int = 4096,
     max_concurrency: int = 24,
 ) -> tuple[dict[str, Any], AuditChain]:
-    """Benchmark concurrent burst throughput, latency percentiles, and backpressure."""
+    """Measure burst throughput, latency percentiles, and queue backpressure."""
     pipeline = AuditPipeline()
-    calls = generate_adversarial_corpus(num_calls=num_calls, seed=seed + 1000)
+    calls = make_test_calls(num_calls=num_calls, seed=seed + 1000)
 
-    # Warm up TF-IDF classifier before timing burst
+    # Warm up the TF-IDF classifier before starting the timer
     if calls:
         _ = pipeline.audit_call(calls[0])
 
     batch_out = asyncio.run(
-        pipeline.audit_stream_async(
+        pipeline.audit_batch_async(
             calls=calls,
             num_workers=num_workers,
             max_queue_size=max_queue_size,

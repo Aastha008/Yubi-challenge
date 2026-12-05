@@ -1,4 +1,4 @@
-"""Tier-2 deep semantic analyzer with bounded priority queue, backpressure, and circuit breaker."""
+"""Tier-2 semantic scoring with a bounded priority queue and circuit breaker."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from src.adapters.base import BaseSemanticAdapter
 from src.adapters.offline import OfflineSemanticAdapter
-from src.detectors.pii import detect_and_redact_pii
+from src.detectors.pii import redact_pii
 from src.invariants.compiler import CompiledPolicy
 from src.models.audit import InvariantViolation
 from src.models.telemetry import CallTrace, SpeakerRole
@@ -16,8 +16,8 @@ from src.pipeline.tier1 import PRIORITY_P0, PRIORITY_P1, PRIORITY_P2, Tier1Trace
 
 
 @dataclass
-class BackpressureMetrics:
-    """Runtime telemetry for Tier-2 queue saturation, shedding, and circuit breaker."""
+class QueueStats:
+    """Counters for Tier-2 queue depth, P2 shedding, and circuit trips."""
 
     enqueued: int = 0
     processed: int = 0
@@ -39,8 +39,8 @@ class BackpressureMetrics:
         }
 
 
-class Tier2SemanticEvaluator:
-    """Executes deep semantic and multi-turn drift verification on escalated calls."""
+class Tier2Evaluator:
+    """Runs Tier-2 semantic and multi-turn drift checks on escalated calls."""
 
     def __init__(
         self,
@@ -50,8 +50,8 @@ class Tier2SemanticEvaluator:
         self._policy = policy
         self._adapter = semantic_adapter or OfflineSemanticAdapter()
 
-    def evaluate_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> list[InvariantViolation]:
-        """Run deep semantic classification across agent turns and multi-turn drift."""
+    def score_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> list[InvariantViolation]:
+        """Score agent turns and late-call coercive drift."""
         violations: list[InvariantViolation] = []
         thresholds = self._policy.thresholds
 
@@ -64,7 +64,7 @@ class Tier2SemanticEvaluator:
             scores = res.category_scores
             redacted_text = tier1_state.redacted_turns.get(turn.turn_index)
             if redacted_text is None:
-                redacted_text, _ = detect_and_redact_pii(turn.text)
+                redacted_text, _ = redact_pii(turn.text)
 
             comm_score = scores.get("UNAUTHORIZED_COMMITMENT", 0.0)
             if comm_score >= thresholds.semantic_commitment_threshold:
@@ -141,12 +141,12 @@ class _QueuedItem:
     future: asyncio.Future[list[InvariantViolation]] | None = field(compare=False)
 
 
-class AsyncTier2WorkerPool:
-    """Bounded priority-queue worker pool with P2 load shedding & circuit breaker."""
+class Tier2WorkerPool:
+    """Bounded priority-queue worker pool with P2 shedding and circuit breaker."""
 
     def __init__(
         self,
-        evaluator: Tier2SemanticEvaluator,
+        evaluator: Tier2Evaluator,
         num_workers: int = 4,
         max_queue_size: int = 2048,
         shed_p2_watermark: float = 0.80,
@@ -165,7 +165,7 @@ class AsyncTier2WorkerPool:
         self._workers: list[asyncio.Task[None]] = []
         self._seq = 0
         self._circuit_open = False
-        self.metrics = BackpressureMetrics()
+        self.metrics = QueueStats()
 
     async def start(self) -> None:
         if not self._workers:
@@ -197,12 +197,12 @@ class AsyncTier2WorkerPool:
         tier1_state: Tier1TraceState,
         priority: int,
     ) -> tuple[list[InvariantViolation], bool]:
-        """Submit escalated call to Tier-2 pool; returns (violations, was_shed)."""
+        """Queue a call for Tier-2 scoring and return (violations, was_shed)."""
         qsize = self._queue.qsize()
         if qsize > self.metrics.max_queue_depth:
             self.metrics.max_queue_depth = qsize
 
-        # Shed only P2 routine samples under high saturation or open circuit
+        # Drop only routine P2 samples when the queue is backed up
         if priority >= PRIORITY_P2 and (qsize >= self._shed_p2_threshold or self._circuit_open):
             self.metrics.shed_p2 += 1
             return [], True
@@ -219,7 +219,7 @@ class AsyncTier2WorkerPool:
         )
 
         if self._queue.full():
-            # Never drop P0/P1 flagged alerts: apply backpressure until slot opens
+            # Keep P0/P1 calls and wait for a slot instead of dropping alerts
             self.metrics.backpressure_waits += 1
         await self._queue.put(item)
         self.metrics.enqueued += 1
@@ -235,14 +235,14 @@ class AsyncTier2WorkerPool:
             t0 = time.perf_counter()
             try:
                 if self._circuit_open and item.priority >= PRIORITY_P1:
-                    # Fast degrade when circuit tripped for non-P0
+                    # Skip non-critical Tier-2 scoring while circuit is open
                     res: list[InvariantViolation] = []
                 elif self._offload_to_threads:
                     res = await asyncio.to_thread(
-                        self._evaluator.evaluate_call, item.call, item.tier1_state
+                        self._evaluator.score_call, item.call, item.tier1_state
                     )
                 else:
-                    res = self._evaluator.evaluate_call(item.call, item.tier1_state)
+                    res = self._evaluator.score_call(item.call, item.tier1_state)
                 if not item.future.done():
                     item.future.set_result(res)
             except Exception as exc:  # pragma: no cover - defensive guard

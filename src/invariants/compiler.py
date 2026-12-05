@@ -1,4 +1,4 @@
-"""Declarative YAML policy compiler into typed FSM and LTL invariant rules."""
+"""Loads YAML policies into typed FSM and invariant rules."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class InvariantRuleSpec(BaseModel):
 
 
 class CompiledPolicy(BaseModel):
-    """Immutable compiled compliance policy ready for O(1) per-turn execution."""
+    """Frozen compiled policy used during turn checks."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -86,8 +86,8 @@ def _to_frozenset(items: Iterable[str]) -> frozenset[str]:
     return frozenset(str(x).strip() for x in items)
 
 
-def compile_policy_from_dict(raw: dict) -> CompiledPolicy:
-    """Compile a parsed YAML policy dictionary into a validated CompiledPolicy."""
+def compile_policy(raw: dict) -> CompiledPolicy:
+    """Build a validated CompiledPolicy from a parsed YAML dict."""
     fsm_raw = raw["fsm"]
     fsm = FSMConfig(
         initial_state=fsm_raw["initial_state"],
@@ -126,8 +126,8 @@ def compile_policy_from_dict(raw: dict) -> CompiledPolicy:
 
 
 def load_policy(path: Path | str | None = None) -> CompiledPolicy:
-    """Load and compile declarative YAML compliance policy from disk."""
+    """Load and compile a YAML policy file from disk."""
     target = Path(path) if path is not None else DEFAULT_POLICY_PATH
     with target.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
-    return compile_policy_from_dict(raw)
+    return compile_policy(raw)

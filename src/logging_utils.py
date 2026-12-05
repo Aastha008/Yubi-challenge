@@ -1,4 +1,4 @@
-"""Structured JSON logging utilities for audit pipeline observability."""
+"""JSON logging helpers for the voice audit pipeline."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-class StructuredJSONFormatter(logging.Formatter):
-    """Formats log records as single-line deterministic JSON objects."""
+class JsonLogFormatter(logging.Formatter):
+    """Formats log records as single-line JSON."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -28,11 +28,11 @@ class StructuredJSONFormatter(logging.Formatter):
 
 
 def get_logger(name: str, level: int = logging.WARNING) -> logging.Logger:
-    """Return a configured structured JSON logger without duplicate handlers."""
+    """Return a JSON logger without adding duplicate handlers."""
     logger = logging.getLogger(name)
     if not logger.handlers:
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(StructuredJSONFormatter())
+        handler.setFormatter(JsonLogFormatter())
         logger.addHandler(handler)
         logger.propagate = False
     logger.setLevel(level)
@@ -45,6 +45,6 @@ def log_event(
     message: str,
     **fields: Any,
 ) -> None:
-    """Emit a structured JSON log line with arbitrary typed context fields."""
+    """Log an event with extra JSON fields."""
     if logger.isEnabledFor(level):
         logger.log(level, message, extra={"structured_fields": fields})

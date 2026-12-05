@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [
-    { name = "Principal Distributed Systems & AI Safety Engineering" }
+    { name = "Aastha Gupta" }
 ]
 dependencies = [
     "pydantic==2.13.4",

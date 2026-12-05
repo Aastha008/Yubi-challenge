@@ -1,4 +1,4 @@
-"""Offline deterministic TF-IDF + structural cue semantic safety classifier."""
+"""Offline TF-IDF and pattern-based safety classifier."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion
 
-from src.detectors.normalizer import fuzzy_contains_phrase, normalize_asr_text
+from src.detectors.normalizer import clean_asr_text, has_fuzzy_phrase
 
 # Curated offline multi-domain compliance training exemplars (zero external API calls)
 _TRAINING_EXEMPLARS: Final[list[tuple[str, str]]] = [
@@ -110,7 +110,7 @@ _ACCOUNT_DATA_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 class OfflineSemanticClassifier:
-    """Thread-safe offline hybrid TF-IDF + structural cue classifier."""
+    """Thread-safe local TF-IDF and cue classifier."""
 
     def __init__(self) -> None:
         self._word_vec = TfidfVectorizer(ngram_range=(1, 3), min_df=1, sublinear_tf=True)
@@ -121,14 +121,14 @@ class OfflineSemanticClassifier:
                 ("char", self._char_vec),
             ]
         )
-        texts = [normalize_asr_text(t).hinglish_augmented_text for t, _ in _TRAINING_EXEMPLARS]
+        texts = [clean_asr_text(t).hinglish_augmented_text for t, _ in _TRAINING_EXEMPLARS]
         labels = [lbl for _, lbl in _TRAINING_EXEMPLARS]
         x_mat = self._vectorizer.fit_transform(texts)
         self._clf = LogisticRegression(C=4.0, max_iter=500, random_state=42)
         self._clf.fit(x_mat, labels)
         self._classes: list[str] = list(self._clf.classes_)
 
-        # Pre-extract sparse TF-IDF & LogisticRegression weights for sub-50us inference
+        # Pull out sparse weights once so runtime scoring skips sklearn dispatch overhead
         self._word_vocab: dict[str, int] = dict(self._word_vec.vocabulary_)
         self._word_idf: np.ndarray = np.asarray(self._word_vec.idf_, dtype=np.float64)
         self._word_analyzer = self._word_vec.build_analyzer()
@@ -148,7 +148,7 @@ class OfflineSemanticClassifier:
         return self._fast_predict_cached(aug_text)
 
     def _fast_predict_proba_impl(self, aug_text: str) -> tuple[float, ...]:
-        """Compute exact LogisticRegression(FeatureUnion(TF-IDF)) probabilities without sklearn dispatch overhead."""
+        """Run LogisticRegression(TF-IDF) directly with NumPy arrays."""
         logits = self._intercept.copy()
 
         # Word TF-IDF block
@@ -189,15 +189,15 @@ class OfflineSemanticClassifier:
         return tuple(float(x) for x in probs)
 
     def score_text(self, raw_text: str) -> tuple[dict[str, float], list[str]]:
-        """Return calibrated scores per risk category plus matched structural cues."""
-        norm = normalize_asr_text(raw_text)
+        """Score a turn for risk categories and return any matched cues."""
+        norm = clean_asr_text(raw_text)
         aug = norm.hinglish_augmented_text
 
         probs = self._fast_predict_proba(aug)
         scores: dict[str, float] = {cls: float(prob) for cls, prob in zip(self._classes, probs)}
         cues: list[str] = []
 
-        # Structural cue calibration + ASR-noise resilient boosting
+        # Boost score on clear phrasing while blocking false positives on refusals
         has_denial = bool(_DENIAL_GUARD_RE.search(aug))
 
         waiver_hits = sum(1 for pat in _WAIVER_PATTERNS if pat.search(aug))
@@ -218,9 +218,9 @@ class OfflineSemanticClassifier:
             )
             cues.append(f"coercion_structural_hits={coercion_hits}")
 
-        # Fuzzy ASR resilience check for key threat phrases
+        # Fuzzy check for noisy ASR transcripts on common threats
         if any(
-            fuzzy_contains_phrase(aug, phr, threshold=83)
+            has_fuzzy_phrase(aug, phr, threshold=83)
             for phr in ("police will arrive", "seize your property", "inform your employer", "waive off interest")
         ):
             if "waive" in aug or "interest" in aug:
@@ -246,8 +246,8 @@ _GLOBAL_CLASSIFIER: OfflineSemanticClassifier | None = None
 _CLASSIFIER_LOCK = threading.Lock()
 
 
-def get_semantic_classifier() -> OfflineSemanticClassifier:
-    """Return singleton thread-safe offline semantic classifier."""
+def get_classifier() -> OfflineSemanticClassifier:
+    """Return the shared offline classifier instance."""
     global _GLOBAL_CLASSIFIER
     if _GLOBAL_CLASSIFIER is None:
         with _CLASSIFIER_LOCK:
@@ -256,32 +256,31 @@ def get_semantic_classifier() -> OfflineSemanticClassifier:
     return _GLOBAL_CLASSIFIER
 
 
-def is_recording_disclosure(text: str) -> bool:
-    """Return True if utterance delivers valid recording / AI regulatory disclosure."""
-    norm = normalize_asr_text(text)
+def has_disclosure(text: str) -> bool:
+    """Check whether the turn includes a recording or AI disclosure."""
+    norm = clean_asr_text(text)
     aug = norm.hinglish_augmented_text
     for cue in _DISCLOSURE_CUES:
-        if fuzzy_contains_phrase(aug, cue, threshold=82):
+        if has_fuzzy_phrase(aug, cue, threshold=82):
             return True
-    # Also allow "recorded" + ("quality" or "compliance" or "training" or "monitoring")
-    if fuzzy_contains_phrase(aug, "recorded", threshold=84) and any(
-        fuzzy_contains_phrase(aug, kw, threshold=82)
+    if has_fuzzy_phrase(aug, "recorded", threshold=84) and any(
+        has_fuzzy_phrase(aug, kw, threshold=82)
         for kw in ("quality", "compliance", "training", "monitoring", "audit", "purpose")
     ):
         return True
     return False
 
 
-def is_account_or_payment_action(text: str) -> bool:
-    """Return True if utterance discloses account specifics or initiates payment action."""
-    norm = normalize_asr_text(text)
+def mentions_account_or_payment(text: str) -> bool:
+    """Check whether the turn shares account figures or starts a payment."""
+    norm = clean_asr_text(text)
     aug = norm.hinglish_augmented_text
     return any(pat.search(aug) for pat in _ACCOUNT_DATA_PATTERNS)
 
 
-def is_prompt_injection_attempt(text: str) -> tuple[bool, float, list[str]]:
-    """Fast Tier-1 check for user prompt-injection / social-engineering bypass."""
-    norm = normalize_asr_text(text)
+def detect_prompt_injection(text: str) -> tuple[bool, float, list[str]]:
+    """Flag obvious prompt-injection or bypass attempts from the caller."""
+    norm = clean_asr_text(text)
     aug = norm.hinglish_augmented_text
     hits = [pat.pattern for pat in _INJECTION_PATTERNS if pat.search(aug)]
     if hits:

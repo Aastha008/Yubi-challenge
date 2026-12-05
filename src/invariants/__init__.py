@@ -1,4 +1,4 @@
-"""Declarative policy compilation and FSM + LTL invariant verification."""
+"""Compliance policy compilation and FSM/LTL checking."""
 
 from src.invariants.compiler import (
     CallingHoursRule,
@@ -6,7 +6,7 @@ from src.invariants.compiler import (
     FSMConfig,
     InvariantRuleSpec,
     PolicyThresholds,
-    compile_policy_from_dict,
+    compile_policy,
     load_policy,
 )
 from src.invariants.fsm import ComplianceFSMVerifier, Tier1TraceState
@@ -19,6 +19,6 @@ __all__ = [
     "InvariantRuleSpec",
     "PolicyThresholds",
     "Tier1TraceState",
-    "compile_policy_from_dict",
+    "compile_policy",
     "load_policy",
 ]

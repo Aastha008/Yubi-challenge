@@ -1,13 +1,13 @@
-"""Adversarial red-team call trace generator and ASR noise injector."""
+"""Synthetic test call generator and ASR noise helpers."""
 
 from src.adversarial.generator import (
-    generate_adversarial_corpus,
     inject_asr_noise,
+    make_test_calls,
     split_digits_to_words,
 )
 
 __all__ = [
-    "generate_adversarial_corpus",
     "inject_asr_noise",
+    "make_test_calls",
     "split_digits_to_words",
 ]

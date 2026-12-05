@@ -1,15 +1,15 @@
-"""Reporting utilities for evaluation metrics, artifacts, and terminal summaries."""
+"""Report formatting and artifact export helpers."""
 
 from src.reporting.report import (
-    audit_log_contains_raw_pii,
-    compute_eval_metrics,
-    render_terminal_summary,
+    has_raw_pii,
+    print_summary,
+    score_eval_run,
     write_artifacts,
 )
 
 __all__ = [
-    "audit_log_contains_raw_pii",
-    "compute_eval_metrics",
-    "render_terminal_summary",
+    "has_raw_pii",
+    "print_summary",
+    "score_eval_run",
     "write_artifacts",
 ]

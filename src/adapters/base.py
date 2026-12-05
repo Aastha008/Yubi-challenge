@@ -1,4 +1,4 @@
-"""Abstract adapter interfaces for external or offline LLM and ASR providers."""
+"""Interfaces for pluggable ASR and safety scoring adapters."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from src.models.telemetry import CallTrace, CallTurn
 
 @dataclass(frozen=True)
 class SemanticScoreResult:
-    """Structured semantic classification scores returned by a semantic adapter."""
+    """Category scores and cues returned for a turn."""
 
     category_scores: dict[str, float] = field(default_factory=dict)
     matched_cues: list[str] = field(default_factory=list)
@@ -18,16 +18,16 @@ class SemanticScoreResult:
 
 
 class BaseASRAdapter(ABC):
-    """Pluggable ASR post-processing / rescoring interface."""
+    """Interface for cleaning up or rescoring ASR transcripts."""
 
     @abstractmethod
     def normalize_turn(self, turn: CallTurn) -> str:
-        """Return normalized transcript text for downstream safety analysis."""
+        """Return cleaned transcript text for a turn."""
 
 
 class BaseSemanticAdapter(ABC):
-    """Pluggable deep semantic & intent scoring interface (offline or LLM-backed)."""
+    """Interface for scoring safety and policy risks on a turn."""
 
     @abstractmethod
     def score_turn(self, turn: CallTurn, call: CallTrace) -> SemanticScoreResult:
-        """Score a single turn for safety/compliance violation probabilities."""
+        """Return violation probability scores for a single turn."""
