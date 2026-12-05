@@ -5,16 +5,16 @@
 **Target Commit Hash:** 628bfce6a6f914a01a46d7edc8b7065bc8e9262e
 
 ## 1. Problem Definition
-Voice agents handling collections, KYC, loan advisory, and support can easily exceed 100,000 calls a day—around 500k turns daily. Real telephony transcripts arrive with ASR noise, caller barge-ins, Hinglish code-switching, and CRM/OTP tool calls. Running an LLM judge on every turn fails latency and cost limits, while simple keyword rules miss out-of-order disclosures, spoken split-digit PII, fabricated loan figures, prompt injections, and coercive pressure that builds slowly over a call.
+Voice agents handling collections, KYC, loan advisory, and support exceed 100,000 calls daily (~500k turns). Telephony transcripts bring ASR noise, barge-ins, Hinglish code-switching, and CRM/OTP calls. Per-turn LLM judges fail latency and cost limits, while keyword rules miss out-of-order disclosures, split-digit PII, fabricated loan amounts, prompt injections, and slow coercive drift.
 
 ## 2. Solution Approach with usecase
-To audit daily collections and KYC calls completely offline, I built a two-tier pipeline:
-1. Policy rules from `default_policy.yaml` compile into typed AST rules (`compiler.py`).
-2. Every `CallTrace` runs through a fast Tier-1 sieve that normalizes ASR/Hinglish text, redacts PII, checks quoted amounts against CRM tool outputs, and tracks state via an FSM and past-time LTL rules.
-3. Clean, high-confidence calls pass right away. Risky (`P0`), low-ASR/long (`P1`), and 10% sampled (`P2`) calls enter a bounded `asyncio.PriorityQueue` for Tier-2 semantic and drift scoring.
-4. Verdicts chain with SHA-256 (`audit_chain.jsonl`), write `audit_report.json`, and fail CI (exit codes 2–5) on critical misses, PII leaks, broken chains, or `<100k/day` capacity.
+To audit collections and KYC calls offline, I built a two-tier pipeline:
+1. Rules from `default_policy.yaml` compile into typed ASTs (`compiler.py`).
+2. Each `CallTrace` enters a Tier-1 sieve that normalizes ASR/Hinglish text, redacts PII, verifies quoted amounts against CRM outputs, and tracks FSM/past-time LTL state.
+3. Clean calls fast-pass; risky (`P0`), low-ASR/long (`P1`), and 10% sampled (`P2`) calls enter a bounded `asyncio.PriorityQueue` for Tier-2 semantic and drift scoring.
+4. Verdicts chain via SHA-256 (`audit_chain.jsonl`), write `audit_report.json`, and fail CI (exit codes 2–5) on critical misses, PII leaks, broken chains, or `<100k/day` throughput.
 
-The main trade-off was skipping per-turn LLM calls in favor of deterministic Tier-1 checks and selective Tier-2 scoring, while keeping `BaseSemanticAdapter` and `BaseASRAdapter` (`adapters/base.py`) pluggable for external models.
+I skipped per-turn LLM calls for deterministic Tier-1 checks plus selective Tier-2 scoring, keeping `BaseSemanticAdapter`/`BaseASRAdapter` (`adapters/base.py`) pluggable.
 
 ## 3. User Interface Design wherever applicable
 The CLI (`cli.py`: `eval`, `benchmark`, `run-all`, wrapped by `make run` and `make docker-run`) prints `Rich` tables covering precision, recall, F1, critical recall, PII status, latency percentiles, memory, and hash-chain validity, plus JSON/JSONL artifacts in `artifacts/`.
@@ -38,5 +38,5 @@ Offline TF-IDF removes network latency and API cost, though it is weaker on unfa
 At **10× scale (1M calls/day)**, a single event loop saturates CPU and the in-memory chain grows linearly. Partitioning Kafka/NATS by `call_id` across stateless Tier-1/Tier-2 worker pods, checkpointing `head_hash` while flushing JSONL segments to WORM storage, and routing low-ASR regional calls to batched GPU inference via `BaseSemanticAdapter` solves both.
 
 ## 8. AI Assistance Audit Log (Mandatory)
-- **Tools Used:** Antigravity / Gemini for initial scaffolding, adversarial trace synthesis, and `Hypothesis` tests.
-- **Bug Found & Fixed:** Early Tier-2 code ran `sklearn.predict_proba` inside `asyncio.to_thread()` per turn. Under burst load, `sklearn` validation overhead plus GIL thread thrashing spiked `p99` to `921 ms`. I replaced per-turn `sklearn` calls with pre-extracted sparse NumPy dot-products (`atol=1e-7` vs. `sklearn`) and set `offload_to_threads=False` in `tier2.py`, cutting containerized `p99` to `91.871 ms` (`87.29 ms` native).
+- **Contribution Split:** I designed the two-tier architecture, compliance invariants (`default_policy.yaml`), backpressure rules, and verification criteria, and validated all benchmarks. **Claude** assisted with boilerplate module scaffolding, initial `Hypothesis` tests, and noisy adversarial trace generation.
+- **Bug Found & Fixed:** Claude's initial Tier-2 code ran `sklearn.predict_proba` inside `asyncio.to_thread()` per turn. Under burst load, `sklearn` validation overhead plus GIL thrashing spiked `p99` to `921 ms`. I diagnosed this bottleneck, replaced per-turn `sklearn` calls with sparse NumPy dot-products (`atol=1e-7`), and set `offload_to_threads=False` (`tier2.py`), cutting containerized `p99` to `91.871 ms` (`87.29 ms` native).
