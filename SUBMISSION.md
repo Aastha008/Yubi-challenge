@@ -2,7 +2,7 @@
 **Candidate Name:** Aastha Gupta  
 **Institution & Roll Identifier:** Vellore Institute of Technology, Vellore | 23BCT0082  
 **GitHub Repository Link:** https://github.com/Aastha008/Yubi-challenge  
-**Target Commit Hash:** PENDING_IMPL_SHA
+**Target Commit Hash:** 70f1eb361ebc8b459405bc7b5c688f891e796654 (verified implementation SHA; HEAD adds this pointer)
 
 ## 1. Problem Definition
 Financial companies run AI voice bots across **100,000+ daily calls** (collections, KYC, advisory, support). Agents can leak balances pre-KYC, skip recording notices, quote ungrounded EMIs, solicit/leak PAN/Aadhaar/OTPs, or coerce callers in Hinglish. Manual QA cannot scale, all-turn LLMs fail latency/cost budgets, and static keywords break under ASR noise and state ordering.
