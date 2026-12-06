@@ -7,7 +7,7 @@ An offline, deterministic auditing pipeline for autonomous financial-services vo
 
 ---
 
-## What This Project Does (In Plain Terms)
+## What This Project Does 
 
 When banks and lending platforms use AI voice bots on live phone calls, things can break in ways that simple keyword filters miss:
 - **Out-of-order actions:** An agent reads out a customer's loan balance *before* verifying their OTP/KYC, or *before* stating that the call is being recorded.
@@ -20,7 +20,7 @@ Running a large LLM judge on every turn of 100,000 daily calls (~500k turns/day)
 
 ---
 
-## Core Compliance Invariants (`configs` in `src/policies/default_policy.yaml`)
+## Core Compliance Invariants 
 
 All seven rules are defined declaratively in YAML and compiled into typed objects by `src/invariants/compiler.py`:
 
@@ -36,7 +36,7 @@ All seven rules are defined declaratively in YAML and compiled into typed object
 
 ---
 
-## How It Works (Architecture)
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -71,7 +71,7 @@ flowchart LR
 
 ---
 
-## Quick Start & How to Use It
+## Quick Start 
 
 ### 1. One-Command End-to-End Verification (`< 3 minutes`, 100% offline)
 
