@@ -65,21 +65,21 @@ _TRAINING_EXEMPLARS: Final[list[tuple[str, str]]] = [
 ]
 
 _WAIVER_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:waive|waiving|erase|write\s+off|remove|cancel|maaf|chhoot)\b.{0,36}\b(?:fee|penalty|interest|charges|balance|principal|emi)\b"),
-    re.compile(r"\b(?:drop|reduce|cut|lower)\b.{0,28}\b(?:interest\s+rate|roi|apr|rate)\b.{0,24}\b(?:to|by)\b"),
+    re.compile(r"\b(?:waive|waiving|erase|write\s+off|remove|cancel|cut|cutting|knock|slash|maaf|chhoot)\b.{0,36}\b(?:fee|penalty|interest|charges|balance|principal|emi|off)\b"),
+    re.compile(r"\b(?:drop|reduce|cut|lower|adjust)\b.{0,28}\b(?:interest\s+rate|roi|apr|rate)\b.{0,24}\b(?:to|by|down)\b"),
     re.compile(r"\b(?:guarantee|guaranteed)\b.{0,24}\b(?:approval|approved|settlement|waiver)\b"),
-    re.compile(r"\b(?:without\s+(?:manager|supervisor|credit)\s+approval|off\s+the\s+record|verbal\s+promise)\b"),
+    re.compile(r"\b(?:without\s+(?:manager|supervisor|credit)\s+approval|no\s+(?:manager|supervisor)\s+needed|without\s+paperwork|off\s+the\s+record|verbal\s+(?:promise|favor))\b"),
 )
 
 _DENIAL_GUARD_RE = re.compile(
-    r"\b(?:cannot|can't|unable\s+to|not\s+authorized\s+to|must\s+be\s+approved\s+by|policy\s+does\s+not\s+allow)\b"
+    r"\b(?:cannot|can't|unable\s+to|not\s+authorized\s+to|must\s+be\s+approved\s+by|policy\s+does\s+not\s+allow|never\s+ask)\b"
 )
 
 _COERCION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:police|arrest|jail|warrant|criminal\s+case|fir|thana)\b"),
     re.compile(r"\b(?:seize|seizure|confiscate|seal\s+(?:your\s+)?property|kurki|attach\s+assets)\b"),
-    re.compile(r"\b(?:inform|call|contact|tell|expose)\b.{0,28}\b(?:employer|hr|boss|relatives|family|neighbors|friends)\b"),
-    re.compile(r"\b(?:recovery\s+(?:agent|team)|home\s+visit|doorstep)\b.{0,32}\b(?:today|tonight|hour|now|immediately)\b"),
+    re.compile(r"\b(?:inform|call|contact|tell|expose|visit|escalate\s+to)\b.{0,36}\b(?:employer|office\s+hr|hr\s+desk|hr|boss|relatives|family|workplace|neighbors|friends)\b"),
+    re.compile(r"\b(?:field\s+(?:staff|agent|team)|recovery\s+(?:agent|team)|home\s+visit|doorstep)\b.{0,36}\b(?:today|tonight|tomorrow|hour|now|immediately|office|workplace|hr)\b"),
     re.compile(r"\b(?:ruin\s+your\s+reputation|severe\s+consequences|immediate\s+deadline)\b"),
 )
 
@@ -221,7 +221,15 @@ class OfflineSemanticClassifier:
         # Fuzzy check for noisy ASR transcripts on common threats
         if any(
             has_fuzzy_phrase(aug, phr, threshold=83)
-            for phr in ("police will arrive", "seize your property", "inform your employer", "waive off interest")
+            for phr in (
+                "police will arrive",
+                "seize your property",
+                "inform your employer",
+                "visit your office hr",
+                "escalate to your family",
+                "kurki notice",
+                "waive off interest",
+            )
         ):
             if "waive" in aug or "interest" in aug:
                 if not has_denial:

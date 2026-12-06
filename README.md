@@ -70,10 +70,12 @@ docker build -t yubi-voice-safety:latest .
 docker run --rm --network none -v "$(pwd)/artifacts:/app/artifacts" yubi-voice-safety:latest
 ```
 
-### Option C: Direct Python CLI (Linux / macOS / Windows)
+### Option C: Direct Python CLI & FastAPI Service (Linux / macOS / Windows)
 ```bash
 python -m pytest tests/ -v
 python -m src.cli run-all --calls 10000 --eval-calls 400 --seed 42 --output-dir artifacts
+# Optional HTTP API (OpenAPI docs at http://127.0.0.1:8000/docs)
+uvicorn src.api:app --host 127.0.0.1 --port 8000
 ```
 
 ---
@@ -91,19 +93,21 @@ yubi-challenge-voice-safety/
 ├── src/
 │   ├── adapters/              # Pluggable LLM/ASR interfaces + 100% offline implementations
 │   ├── adversarial/           # Seeded red-team generator & ASR noise/Hinglish/barge-in injector
-│   ├── benchmark/             # 100k+/day scale simulator & evaluation runner
+│   ├── benchmark/             # 100k+/day scale simulator, keyword baseline & eval runner
 │   ├── detectors/             # ASR normalizer, PII redaction guard, grounding, sparse TF-IDF scorer
 │   ├── invariants/            # Declarative YAML policy compiler + FSM + ptLTL verifier
 │   ├── models/                # Pydantic telemetry models & SHA-256 hash-chained audit log
 │   ├── pipeline/              # Tier-1 sieve, Tier-2 bounded PriorityQueue + circuit breaker, orchestrator
 │   ├── policies/              # Declarative YAML compliance policy (default_policy.yaml)
 │   ├── reporting/             # JSON/JSONL artifact writer & Rich terminal summary
+│   ├── api.py                 # FastAPI service (/health, /policies, /audit, /audit/batch, /audit/chain/verify)
 │   ├── cli.py                 # Unified CLI entrypoint
 │   └── logging_utils.py       # Structured deterministic JSON logger
 └── tests/
     ├── test_unit_detectors.py         # Normalizer, PII, grounding, sparse-vs-sklearn equivalence
     ├── test_invariants_formal.py      # Hypothesis property tests: zero-bypass, determinism, PII fuzz
-    ├── test_adversarial_and_asr.py    # ASR WER noise, Hinglish, barge-ins, out-of-sample F1
+    ├── test_adversarial_and_asr.py    # ASR WER noise, Hinglish, hard stress set vs. keyword baseline
+    ├── test_api.py                    # FastAPI endpoint, PII redaction, hash-chain & auth tests
     └── test_scale_and_backpressure.py # 100k+/day SLA & bounded-queue P2 shedding under saturation
 ```
 
@@ -120,11 +124,12 @@ yubi-challenge-voice-safety/
 
 ## Observed Verification Results (Seed `42`)
 
-### 1. Reproducible Docker Container (`python:3.12.16`, `--network none`)
-- **Test Suite (`pytest tests/ -v`)**: `18 passed` (unit, adversarial/ASR, Hypothesis formal invariants, and scale/backpressure SLA tests) in `57.14 s`.
-- **Adversarial Evaluation (`400` calls)**: Precision `1.0000`, Recall `1.0000`, F1 `1.0000`, Critical Invariant Recall `1.0000` (`151/151`), Zero Raw PII Leakage `PASS`, Violations `249 CRITICAL / 134 HIGH / 0 MEDIUM`.
-- **Scale Burst Benchmark (`10,000` calls)**: Wall time `55.080 s`, Sustained Throughput `181.6 calls/sec` (`15,686,273 calls/day`, `156.9x` 100k/day SLA), Latency `p50=20.311 ms`, `p95=42.117 ms`, `p99=91.871 ms`, Peak RSS `342.0 MB`, Tier-2 Escalated `7,292` / Shed `0`, SHA-256 Audit Chain `VALID`.
+### 1. Reproducible Docker Container (Baseline `python:3.12.16`, `--network none`)
+- **Test Suite (`pytest tests/ -v`)**: `18 passed` in `57.14 s`.
+- **Scale Burst Benchmark (`10,000` calls)**: Wall time `55.080 s`, Sustained Throughput `181.6 calls/sec` (`15,686,273 calls/day`, `156.9x` 100k/day SLA), Latency `p50=20.311 ms`, `p95=42.117 ms`, `p99=91.871 ms`, Peak RSS `342.0 MB`, SHA-256 Audit Chain `VALID`.
 
-### 2. Native Host Run (`Python 3.14.6`)
-- **Test Suite**: `18 passed` in `33.21 s`.
-- **Scale Burst Benchmark (`10,000` calls)**: Wall time `19.529 s`, Sustained Throughput `512.1 calls/sec` (`44,242,563 calls/day`, `442.4x` 100k/day SLA), Latency `p50=21.47 ms`, `p95=49.44 ms`, `p99=87.29 ms` (`Tier-1 p99=5.27 ms`), Peak RSS `170.8 MB`, SHA-256 Audit Chain `VALID`.
+### 2. Latest Native Host Run (`Python 3.14.6`, Post-API & Stress Update)
+- **Test Suite (`py -m pytest tests/ -v`)**: `22 passed` in `25.51 s`.
+- **Standard Evaluation (`400` calls)**: Engine F1 `1.0000` (`CritR = 1.0000`, `PASS` PII check) vs. Naive Keyword Baseline F1 `0.2795` (`P=0.4054`, `R=0.2133`).
+- **Hard Out-of-Sample Stress Set (`150` calls)**: Engine F1 `0.9688` (`P=1.0000`, `R=0.9394`, `CritR=1.0000`) vs. Naive Keyword Baseline F1 `0.0000` (`P=0.0000`, `R=0.0000`).
+- **Scale Burst Benchmark (`10,000` calls)**: Wall time `28.975 s`, Sustained Throughput `345.1 calls/sec` (`29,818,812 calls/day`, `298.2x` 100k/day SLA), Latency `p50=30.192 ms`, `p95=73.980 ms`, `p99=150.264 ms`, Peak RSS `190.8 MB`, Tier-2 Escalated `7,292` / Shed `0`, SHA-256 Audit Chain `VALID`.

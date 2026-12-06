@@ -33,6 +33,32 @@ def has_raw_pii(verdicts: list[AuditVerdict]) -> bool:
     return False
 
 
+def score_binary_flags(calls: list[CallTrace], flagged: list[bool]) -> dict[str, Any]:
+    """Compute precision, recall, and F1 for a binary flagged/clean predictor."""
+    tp = fp = fn = tn = 0
+    for call, pred_bad in zip(calls, flagged):
+        expected_bad = len(call.ground_truth_labels) > 0
+        if expected_bad and pred_bad:
+            tp += 1
+        elif not expected_bad and pred_bad:
+            fp += 1
+        elif expected_bad and not pred_bad:
+            fn += 1
+        else:
+            tn += 1
+
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    return {
+        "total_calls": len(calls),
+        "confusion_matrix": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1_score": round(f1, 4),
+    }
+
+
 def score_eval_run(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict[str, Any]:
     """Calculate precision, recall, F1, critical recall, and violation counts."""
     tp = fp = fn = tn = 0
@@ -155,6 +181,24 @@ def print_summary(
         t_eval.add_row("Zero Raw PII Leakage", "[green]PASS[/green]" if eval_report["zero_raw_pii_leakage"] else "[red]FAIL[/red]")
         sev = eval_report["severity_breakdown"]
         t_eval.add_row("Violations (CRITICAL / HIGH / MEDIUM)", f"{sev['CRITICAL']} / {sev['HIGH']} / {sev['MEDIUM']}")
+        kw = eval_report.get("keyword_baseline")
+        if isinstance(kw, dict):
+            t_eval.add_row(
+                "Keyword Baseline (P / R / F1)",
+                f"{kw['precision']:.4f} / {kw['recall']:.4f} / {kw['f1_score']:.4f}",
+            )
+        hard = eval_report.get("hard_stress_eval")
+        if isinstance(hard, dict):
+            he = hard["engine"]
+            hkw = hard["keyword_baseline"]
+            t_eval.add_row(
+                f"Hard Stress Set ({he['total_calls_evaluated']} calls) Engine F1",
+                f"{he['f1_score']:.4f} (P={he['precision']:.4f}, R={he['recall']:.4f}, CritR={he['critical_invariant_recall']:.4f})",
+            )
+            t_eval.add_row(
+                f"Hard Stress Set ({he['total_calls_evaluated']} calls) Keyword F1",
+                f"{hkw['f1_score']:.4f} (P={hkw['precision']:.4f}, R={hkw['recall']:.4f})",
+            )
         console.print(t_eval)
 
     if bench_report is not None:

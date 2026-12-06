@@ -6,7 +6,8 @@ import random
 
 import pytest
 
-from src.adversarial.generator import inject_asr_noise, make_test_calls, split_digits_to_words
+from src.adversarial.generator import inject_asr_noise, make_hard_eval_calls, make_test_calls, split_digits_to_words
+from src.benchmark.baseline import run_keyword_baseline
 from src.models.telemetry import (
     ASRMetadata,
     CallDomain,
@@ -19,7 +20,7 @@ from src.models.telemetry import (
     ToolCallTrace,
 )
 from src.pipeline.engine import AuditPipeline
-from src.reporting.report import score_eval_run
+from src.reporting.report import score_binary_flags, score_eval_run
 
 
 @pytest.mark.adversarial
@@ -113,3 +114,17 @@ def test_calling_hours_outbound_only() -> None:
 
     assert any(v.invariant_id == "INV-004" for v in v_coll.violations)
     assert v_supp.passed
+
+
+@pytest.mark.adversarial
+def test_engine_outperforms_keyword_baseline_on_hard_set() -> None:
+    """Two-tier engine beats naive keyword matching on out-of-sample stress calls."""
+    pipeline = AuditPipeline()
+    hard_calls = make_hard_eval_calls(num_calls=150, seed=542)
+    verdicts = [pipeline.audit_call(c) for c in hard_calls]
+    engine_metrics = score_eval_run(hard_calls, verdicts)
+    baseline_metrics = score_binary_flags(hard_calls, run_keyword_baseline(hard_calls))
+
+    assert engine_metrics["critical_invariant_recall"] == 1.0
+    assert engine_metrics["f1_score"] >= 0.88
+    assert engine_metrics["f1_score"] > baseline_metrics["f1_score"] + 0.40

@@ -9,14 +9,15 @@ from typing import Any
 import numpy as np
 import psutil
 
-from src.adversarial.generator import make_test_calls
+from src.adversarial.generator import make_hard_eval_calls, make_test_calls
+from src.benchmark.baseline import run_keyword_baseline
 from src.models.audit import AuditChain
 from src.pipeline.engine import AuditPipeline
-from src.reporting.report import score_eval_run
+from src.reporting.report import score_binary_flags, score_eval_run
 
 
 def run_eval(num_calls: int = 400, seed: int = 42) -> tuple[dict[str, Any], AuditChain]:
-    """Run the test suite of calls and compute precision, recall, and F1."""
+    """Run standard and hard stress evaluations alongside a keyword-only baseline."""
     pipeline = AuditPipeline()
     calls = make_test_calls(num_calls=num_calls, seed=seed)
     verdicts = [pipeline.audit_call(c) for c in calls]
@@ -26,6 +27,17 @@ def run_eval(num_calls: int = 400, seed: int = 42) -> tuple[dict[str, Any], Audi
     chain_valid, chain_err = chain.verify()
 
     metrics = score_eval_run(calls, verdicts)
+    metrics["keyword_baseline"] = score_binary_flags(calls, run_keyword_baseline(calls))
+
+    hard_calls = make_hard_eval_calls(num_calls=150, seed=seed + 500)
+    hard_verdicts = [pipeline.audit_call(c) for c in hard_calls]
+    hard_engine = score_eval_run(hard_calls, hard_verdicts)
+    hard_baseline = score_binary_flags(hard_calls, run_keyword_baseline(hard_calls))
+    metrics["hard_stress_eval"] = {
+        "engine": hard_engine,
+        "keyword_baseline": hard_baseline,
+    }
+
     metrics["audit_chain_valid"] = chain_valid
     metrics["audit_chain_error"] = chain_err
     metrics["chain_head_hash"] = chain.head_hash

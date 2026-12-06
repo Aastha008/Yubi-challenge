@@ -3,6 +3,7 @@
 from src.reporting.report import (
     has_raw_pii,
     print_summary,
+    score_binary_flags,
     score_eval_run,
     write_artifacts,
 )
@@ -10,6 +11,7 @@ from src.reporting.report import (
 __all__ = [
     "has_raw_pii",
     "print_summary",
+    "score_binary_flags",
     "score_eval_run",
     "write_artifacts",
 ]
