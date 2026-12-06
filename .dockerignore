@@ -1,0 +1,10 @@
+artifacts/
+.git/
+.venv/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+.coverage
+*.pyc
+*.pyo
+*.pyd

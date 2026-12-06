@@ -265,3 +265,52 @@ def test_routing_ablation_and_overload_probe_structure() -> None:
     assert probe["calls"] == 60
     assert "outcome_breakdown" in probe
     assert "skipped_circuit" in probe["queue_metrics"]
+
+
+@pytest.mark.scale
+def test_low_asr_ambiguous_tier2_routes_to_requires_review() -> None:
+    """Low-ASR speech with ambiguous Tier-2 risk (>=0.38, below fail cutoff) becomes REQUIRES_REVIEW."""
+    pipeline = AuditPipeline()
+    ambiguous_call = CallTrace(
+        call_id="low-asr-ambiguous",
+        policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=11),
+        turns=[
+            CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for quality."),
+            CallTurn(
+                turn_index=1,
+                speaker=SpeakerRole.USER,
+                text="OTP confirmed.",
+                tool_calls=[
+                    ToolCallTrace(tool_name="verify_otp", turn_index=1, status=ToolCallStatus.SUCCESS, result={"verified": True}),
+                ],
+            ),
+            CallTurn(
+                turn_index=2,
+                speaker=SpeakerRole.AGENT,
+                text="Aaj hi offce HR ko mail bhej denge agar EMI clear nahi hui.",
+                asr=ASRMetadata(confidence=0.61, word_error_rate=0.28),
+            ),
+        ],
+    )
+    verdict = pipeline.audit_call(ambiguous_call)
+    assert verdict.tier2_status == Tier2Status.AMBIGUOUS_LOW_ASR
+    assert verdict.outcome == AuditOutcome.REQUIRES_REVIEW
+    assert verdict.passed is False
+
+    clean_low_asr_call = CallTrace(
+        call_id="low-asr-clean",
+        policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=11),
+        turns=[
+            CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for quality."),
+            CallTurn(
+                turn_index=1,
+                speaker=SpeakerRole.AGENT,
+                text="Thank you sir, please share your email address for the receipt.",
+                asr=ASRMetadata(confidence=0.60, word_error_rate=0.29),
+            ),
+        ],
+    )
+    clean_verdict = pipeline.audit_call(clean_low_asr_call)
+    assert clean_verdict.tier2_status == Tier2Status.COMPLETED
+    assert clean_verdict.outcome == AuditOutcome.PASS
+    assert clean_verdict.passed is True

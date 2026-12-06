@@ -57,7 +57,7 @@ def _resolve_outcome(
     """Resolve PASS / FAIL / REQUIRES_REVIEW consistently across sync and batch paths."""
     if violations:
         return AuditOutcome.FAIL
-    if tier2_status in (Tier2Status.SKIPPED_CIRCUIT, Tier2Status.ERROR):
+    if tier2_status in (Tier2Status.SKIPPED_CIRCUIT, Tier2Status.ERROR, Tier2Status.AMBIGUOUS_LOW_ASR):
         return AuditOutcome.REQUIRES_REVIEW
     return AuditOutcome.PASS
 
@@ -111,7 +111,7 @@ class AuditPipeline:
             highest_severity=highest,
             violations=merged,
             fsm_trace=decision.trace_state.fsm_trace,
-            escalated_to_tier2=(tier2_result.status == Tier2Status.COMPLETED),
+            escalated_to_tier2=(tier2_result.status in (Tier2Status.COMPLETED, Tier2Status.AMBIGUOUS_LOW_ASR)),
             escalation_reason=decision.escalation_reason,
             tier1_latency_ms=round(tier1_ms, 4),
             tier2_latency_ms=round(tier2_ms, 4),

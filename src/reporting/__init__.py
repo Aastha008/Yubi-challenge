@@ -1,4 +1,4 @@
-"""Report formatting, scoring, and disk artifact verification helpers."""
+"""Report formatting, scoring, confidence intervals, and disk verification."""
 
 from src.reporting.report import (
     has_raw_pii,
@@ -6,6 +6,7 @@ from src.reporting.report import (
     score_binary_flags,
     score_eval_run,
     verify_exported_artifacts,
+    wilson_ci_95,
     write_artifacts,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "score_binary_flags",
     "score_eval_run",
     "verify_exported_artifacts",
+    "wilson_ci_95",
     "write_artifacts",
 ]

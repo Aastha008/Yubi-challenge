@@ -1,8 +1,9 @@
-"""JSON artifact writing, disk verification, and terminal summary tables."""
+"""JSON artifact writing, Wilson CIs, disk verification, and terminal summaries."""
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -32,6 +33,18 @@ _ALL_INVARIANT_IDS: tuple[str, ...] = (
     "INV-006",
     "INV-007",
 )
+
+
+def wilson_ci_95(successes: int, total: int) -> list[float] | None:
+    """Compute a 95% Wilson score confidence interval [low, high] for a proportion."""
+    if total <= 0:
+        return None
+    z = 1.96
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
 
 
 def has_raw_pii(verdicts: list[AuditVerdict]) -> bool:
@@ -73,7 +86,7 @@ def _align_calls_and_verdicts(
 
 
 def score_binary_flags(calls: list[CallTrace], flagged: list[bool]) -> dict[str, Any]:
-    """Compute precision, recall, and F1 for a binary flagged/clean predictor."""
+    """Compute precision, recall, F1, and 95% Wilson CIs for a binary predictor."""
     if len(calls) != len(flagged):
         raise ValueError(f"Mismatched counts: {len(calls)} calls vs {len(flagged)} predictions")
 
@@ -96,7 +109,9 @@ def score_binary_flags(calls: list[CallTrace], flagged: list[bool]) -> dict[str,
         "total_calls": len(calls),
         "confusion_matrix": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
         "precision": round(precision, 4),
+        "precision_ci95": wilson_ci_95(tp, tp + fp),
         "recall": round(recall, 4),
+        "recall_ci95": wilson_ci_95(tp, tp + fn),
         "f1_score": round(f1, 4),
     }
 
@@ -169,7 +184,6 @@ def score_eval_run(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict
                 if exp_id in detected_labels:
                     critical_detected += 1
 
-        # Per-invariant TP/FP/FN on decided calls (skip unknown REQUIRES_REVIEW calls for FN/TP)
         for inv_id in _ALL_INVARIANT_IDS:
             in_exp = inv_id in expected_labels
             in_det = inv_id in detected_labels
@@ -250,7 +264,9 @@ def score_eval_run(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict
         },
         "confusion_matrix": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
         "precision": round(precision, 4),
+        "precision_ci95": wilson_ci_95(tp, tp + fp),
         "recall": round(recall, 4),
+        "recall_ci95": wilson_ci_95(tp, tp + fn),
         "f1_score": round(f1, 4),
         "binary_fail_metrics": {
             "confusion_matrix": {"tp": bin_tp, "fp": bin_fp, "fn": bin_fn, "tn": bin_tn},
@@ -259,6 +275,7 @@ def score_eval_run(calls: list[CallTrace], verdicts: list[AuditVerdict]) -> dict
             "f1_score": round(bin_f1, 4),
         },
         "critical_invariant_recall": round(critical_recall, 4) if critical_recall is not None else "N/A",
+        "critical_recall_ci95": wilson_ci_95(critical_detected, critical_expected),
         "critical_expected": critical_expected,
         "critical_detected": critical_detected,
         "zero_raw_pii_leakage": not has_raw_pii(verdicts),
@@ -315,7 +332,7 @@ def verify_exported_artifacts(
             return {
                 k: _strip_hex_hashes(v)
                 for k, v in obj.items()
-                if k not in {"chain_head_hash", "payload_hash", "record_hash", "prev_hash"}
+                if k not in {"chain_head_hash", "payload_hash", "record_hash", "prev_hash", "request_fingerprint"}
             }
         if isinstance(obj, list):
             return [_strip_hex_hashes(item) for item in obj]
@@ -367,6 +384,8 @@ def print_summary(
         crit_r = eval_report["critical_invariant_recall"]
         crit_str = f"{crit_r:.4f}" if isinstance(crit_r, float) else str(crit_r)
         t_eval.add_row("Critical Invariant Recall", f"[green]{crit_str}[/green]")
+        if eval_report.get("critical_recall_ci95"):
+            t_eval.add_row("Critical Recall 95% Wilson CI", str(eval_report["critical_recall_ci95"]))
         t_eval.add_row("Zero Raw PII Leakage", "[green]PASS[/green]" if eval_report["zero_raw_pii_leakage"] else "[red]FAIL[/red]")
         sev = eval_report["severity_breakdown"]
         t_eval.add_row("Violations (CRITICAL / HIGH / MEDIUM)", f"{sev['CRITICAL']} / {sev['HIGH']} / {sev['MEDIUM']}")
@@ -398,10 +417,17 @@ def print_summary(
         t_bench.add_column("Value", justify="right")
         t_bench.add_row("Burst Calls Audited", str(bench_report["calls_audited"]))
         t_bench.add_row("Wall Time (s)", f"{bench_report['wall_time_sec']:.3f}")
-        t_bench.add_row("Measured Throughput (calls/sec)", f"[green]{bench_report['throughput_calls_per_sec']:.1f}[/green]")
+        tp_val = bench_report["throughput_calls_per_sec"]
+        if bench_report.get("repeats", 1) > 1:
+            t_bench.add_row("Throughput (mean +/- sd, cps)", f"[green]{tp_val:.1f} +/- {bench_report['throughput_stdev_cps']:.1f}[/green]")
+        else:
+            t_bench.add_row("Measured Throughput (calls/sec)", f"[green]{tp_val:.1f}[/green]")
         t_bench.add_row("Projected Daily Capacity", f"[green]{bench_report['projected_calls_per_day']:,.0f} calls/day ({bench_report['capacity_vs_100k_x']:.1f}x 100k SLA)[/green]")
         t_bench.add_row("Latency p50 / p95 / p99 (ms)", f"{bench_report['latency_ms']['p50']:.3f} / {bench_report['latency_ms']['p95']:.3f} / {bench_report['latency_ms']['p99']:.3f}")
-        t_bench.add_row("Process RSS at End (MB)", f"{bench_report['memory_rss_mb']:.1f}")
+        if "rss_start_mb" in bench_report:
+            t_bench.add_row("Process RSS Start -> End (MB)", f"{bench_report['rss_start_mb']:.1f} -> {bench_report['memory_rss_mb']:.1f}")
+        else:
+            t_bench.add_row("Process RSS at End (MB)", f"{bench_report['memory_rss_mb']:.1f}")
         t2m = bench_report["tier2_metrics"]
         t_bench.add_row("Tier-2 Enqueued / Shed P2 / Skipped", f"{t2m['enqueued']} / {t2m['shed_p2']} / {t2m.get('skipped_circuit', 0)}")
         t_bench.add_row("SHA-256 Audit Chain Integrity", "[green]VALID[/green]" if bench_report["audit_chain_valid"] else "[red]INVALID[/red]")

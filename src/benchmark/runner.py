@@ -213,8 +213,9 @@ def run_benchmark(
     num_workers: int = 4,
     max_queue_size: int = 4096,
     max_concurrency: int = 24,
+    repeats: int = 1,
 ) -> tuple[dict[str, Any], AuditChain]:
-    """Measure burst throughput, latency percentiles, and queue backpressure."""
+    """Measure burst throughput (mean +/- stdev over repeats), latencies, and RSS growth."""
     pipeline = AuditPipeline()
     calls = make_test_calls(num_calls=num_calls, seed=seed + 1000)
 
@@ -222,25 +223,40 @@ def run_benchmark(
     if calls:
         _ = pipeline.audit_call(calls[0])
 
-    batch_out = asyncio.run(
-        pipeline.audit_batch_async(
-            calls=calls,
-            num_workers=num_workers,
-            max_queue_size=max_queue_size,
-            max_concurrency=max_concurrency,
-        )
-    )
+    proc = psutil.Process(os.getpid())
+    rss_start_mb = proc.memory_info().rss / (1024.0 * 1024.0)
 
+    wall_runs: list[float] = []
+    cps_runs: list[float] = []
+    batch_out = None
+    for _ in range(max(1, repeats)):
+        out = asyncio.run(
+            pipeline.audit_batch_async(
+                calls=calls,
+                num_workers=num_workers,
+                max_queue_size=max_queue_size,
+                max_concurrency=max_concurrency,
+            )
+        )
+        wall_runs.append(round(out.wall_time_sec, 4))
+        cps_runs.append(len(calls) / max(out.wall_time_sec, 1e-6))
+        batch_out = out
+
+    assert batch_out is not None
     latencies = np.array([v.total_latency_ms for v in batch_out.verdicts], dtype=np.float64)
     tier1_lats = np.array([v.tier1_latency_ms for v in batch_out.verdicts], dtype=np.float64)
-    throughput = len(calls) / max(batch_out.wall_time_sec, 1e-6)
-    projected_daily = throughput * 86400.0
-    rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024.0 * 1024.0)
+    throughput_mean = float(statistics.mean(cps_runs))
+    throughput_sd = float(statistics.stdev(cps_runs)) if len(cps_runs) > 1 else 0.0
+    projected_daily = throughput_mean * 86400.0
+    rss_end_mb = proc.memory_info().rss / (1024.0 * 1024.0)
 
     bench_report: dict[str, Any] = {
         "calls_audited": len(calls),
-        "wall_time_sec": round(batch_out.wall_time_sec, 4),
-        "throughput_calls_per_sec": round(throughput, 2),
+        "repeats": max(1, repeats),
+        "wall_time_sec": round(float(statistics.median(wall_runs)), 4),
+        "wall_times_sec": wall_runs,
+        "throughput_calls_per_sec": round(throughput_mean, 2),
+        "throughput_stdev_cps": round(throughput_sd, 2),
         "projected_calls_per_day": round(projected_daily, 0),
         "capacity_vs_100k_x": round(projected_daily / 100_000.0, 2),
         "latency_ms": {
@@ -250,7 +266,9 @@ def run_benchmark(
             "max": round(float(np.max(latencies)), 4),
             "tier1_p99": round(float(np.percentile(tier1_lats, 99)), 4),
         },
-        "memory_rss_mb": round(rss_mb, 2),
+        "rss_start_mb": round(rss_start_mb, 2),
+        "memory_rss_mb": round(rss_end_mb, 2),
+        "rss_delta_mb": round(rss_end_mb - rss_start_mb, 2),
         "tier2_metrics": batch_out.tier2_metrics.to_dict(),
         "audit_chain_valid": batch_out.chain_valid,
         "audit_chain_error": batch_out.chain_error,

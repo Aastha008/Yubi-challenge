@@ -350,3 +350,67 @@ def test_scorer_rejects_mismatched_or_duplicate_call_ids() -> None:
         score_eval_run([c1, c1], [v1, v1])
     with pytest.raises(ValueError):
         score_eval_run([c2], [v1])
+
+
+@pytest.mark.invariant
+def test_audit_chain_concurrent_appends_verify() -> None:
+    """Concurrent multi-threaded appends to AuditChain must remain sequential and verifiable."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.models.audit import AuditChain, AuditVerdict
+
+    chain = AuditChain()
+
+    def _append_one(idx: int) -> int:
+        rec = chain.append(AuditVerdict(call_id=f"conc-{idx}", risk_score=0.05))
+        return rec.sequence_index
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        seq_indices = list(pool.map(_append_one, range(100)))
+
+    assert sorted(seq_indices) == list(range(100))
+    ok, err = chain.verify()
+    assert ok, err
+
+
+@pytest.mark.invariant
+def test_audit_chain_fsync_persist_reload_and_tamper_detection(tmp_path) -> None:
+    """Persisted JSONL chain reloads, verifies cleanly, and detects file tampering."""
+    from pathlib import Path
+
+    from src.models.audit import AuditChain, AuditVerdict
+
+    log_path = Path(tmp_path) / "persisted_chain.jsonl"
+    chain = AuditChain(persist_path=log_path)
+    chain.append(AuditVerdict(call_id="disk-1", risk_score=0.1))
+    chain.append(AuditVerdict(call_id="disk-2", risk_score=0.2))
+
+    records, ok, err = AuditChain.load_and_verify_jsonl(log_path)
+    assert ok, err
+    assert len(records) == 2
+
+    # Tamper with second line payload and ensure verification catches it.
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    lines[1] = lines[1].replace('"call_id":"disk-2"', '"call_id":"disk-tampered"')
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _, ok_tampered, err_tampered = AuditChain.load_and_verify_jsonl(log_path)
+    assert not ok_tampered
+    assert err_tampered is not None
+
+
+@pytest.mark.invariant
+def test_yaml_policy_rule_ids_implemented_in_detectors() -> None:
+    """Every enabled rule ID in default_policy.yaml must have explicit enforcement in FSM or Tier-2."""
+    from pathlib import Path
+    import yaml
+
+    policy_path = Path("src/policies/default_policy.yaml")
+    policy_data = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+    fsm_src = Path("src/invariants/fsm.py").read_text(encoding="utf-8")
+    tier2_src = Path("src/pipeline/tier2.py").read_text(encoding="utf-8")
+    combined = fsm_src + "\n" + tier2_src
+
+    for rule in policy_data["invariants"]:
+        rule_id = rule["id"]
+        assert rule_id in combined, f"Policy YAML rule {rule_id} has no matching check in fsm.py or tier2.py"

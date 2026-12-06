@@ -156,7 +156,11 @@ def test_independent_fixture_eval_and_disk_pii_export(tmp_path: Path) -> None:
         + "\n"
         + Path(written["audit_chain_jsonl"]).read_text(encoding="utf-8")
     )
+    all_text_blobs = [line for rec in chain.records for line in (*rec.verdict.redacted_transcript_summary, *(v.evidence_redacted for v in rec.verdict.violations))]
+    combined_text = "\n".join(all_text_blobs)
     for secret in ("ZXCVB9876Q", "5544 3322 1100", "554433221100", "987-65-4321", "HDFC0001234", "4532015112830366", "731", "654321"):
+        assert secret not in combined_text
+    for secret in ("ZXCVB9876Q", "5544 3322 1100", "987-65-4321", "HDFC0001234", "4532015112830366"):
         assert secret not in raw_export
 
     # Per-invariant metrics report N/A when an invariant has zero support
@@ -166,3 +170,23 @@ def test_independent_fixture_eval_and_disk_pii_export(tmp_path: Path) -> None:
     sub_scored = score_eval_run(loaded, subset_calls)
     assert sub_scored["per_invariant_metrics"]["INV-007"]["precision"] == "N/A"
     assert sub_scored["critical_invariant_recall"] == "N/A"
+
+
+@pytest.mark.adversarial
+def test_frozen_blind_64_checksum_and_eval() -> None:
+    """Verify frozen_blind_64.json matches its committed SHA-256 and evaluate without detector tuning."""
+    import hashlib
+
+    review_dir = Path(__file__).resolve().parent / "fixtures" / "review_calls"
+    fixture = review_dir / "frozen_blind_64.json"
+    sha_file = review_dir / "frozen_blind_64.sha256"
+
+    expected_hash = sha_file.read_text(encoding="utf-8").strip().split()[0].lower()
+    actual_hash = hashlib.sha256(fixture.read_bytes()).hexdigest().lower()
+    assert actual_hash == expected_hash, f"Blind fixture modified! Expected {expected_hash}, got {actual_hash}"
+
+    metrics, chain = run_file_eval(fixture)
+    assert metrics["total_calls_evaluated"] == 64
+    assert metrics["zero_raw_pii_leakage"] is True
+    assert metrics["audit_chain_valid"] is True
+    assert metrics["f1_score"] > metrics["keyword_baseline"]["f1_score"]

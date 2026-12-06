@@ -37,6 +37,8 @@ def _build_parser() -> argparse.ArgumentParser:
         if name in ("benchmark", "run-all"):
             p.add_argument("--calls", type=int, default=10000, help="Calls for burst benchmark")
             p.add_argument("--workers", type=int, default=4, help="Tier-2 async worker count")
+        if name == "benchmark":
+            p.add_argument("--repeats", type=int, default=1, help="Benchmark repeats for mean/stdev")
         if name == "ablation":
             p.add_argument("--calls", type=int, default=1000, help="Calls per ablation corpus")
             p.add_argument("--repeats", type=int, default=3, help="Warmed repeats per mode")
@@ -81,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
             num_calls=args.calls,
             seed=args.seed,
             num_workers=args.workers,
+            repeats=getattr(args, "repeats", 1),
         )
         chain = bench_chain
         log_event(

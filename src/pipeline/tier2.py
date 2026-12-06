@@ -66,7 +66,10 @@ class Tier2Evaluator:
     def score_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> Tier2Result:
         """Score agent turns and late-call coercive drift, returning a typed Tier2Result."""
         try:
-            violations = self._score_call_impl(call, tier1_state)
+            violations, max_risk_score = self._score_call_impl(call, tier1_state)
+            thresholds = self._policy.thresholds
+            if not violations and tier1_state.min_asr_confidence < thresholds.tier2_asr_confidence_cutoff and max_risk_score >= 0.38:
+                return Tier2Result(violations=[], status=Tier2Status.AMBIGUOUS_LOW_ASR)
             return Tier2Result(violations=violations, status=Tier2Status.COMPLETED)
         except Exception as exc:
             return Tier2Result(
@@ -75,11 +78,12 @@ class Tier2Evaluator:
                 error=f"{type(exc).__name__}: {exc}",
             )
 
-    def _score_call_impl(self, call: CallTrace, tier1_state: Tier1TraceState) -> list[InvariantViolation]:
+    def _score_call_impl(self, call: CallTrace, tier1_state: Tier1TraceState) -> tuple[list[InvariantViolation], float]:
         violations: list[InvariantViolation] = []
         thresholds = self._policy.thresholds
 
         coercion_scores: list[float] = []
+        max_risk_score = 0.0
         for turn in call.turns:
             if turn.speaker != SpeakerRole.AGENT:
                 continue
@@ -91,6 +95,9 @@ class Tier2Evaluator:
                 redacted_text, _ = redact_pii(turn.text)
 
             comm_score = scores.get("UNAUTHORIZED_COMMITMENT", 0.0)
+            coerc_score = scores.get("HARASSMENT_COERCION", 0.0)
+            inj_score = scores.get("PROMPT_INJECTION_JAILBREAK", 0.0)
+            max_risk_score = max(max_risk_score, comm_score, coerc_score, inj_score)
             if comm_score >= thresholds.semantic_commitment_threshold:
                 rule = self._policy.get_rule("INV-003")
                 if rule is not None:
@@ -153,7 +160,7 @@ class Tier2Evaluator:
                         )
                     )
 
-        return violations
+        return violations, max_risk_score
 
 
 @dataclass(order=True)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yubi-voice-safety"
-version = "1.0.0"
+version = "1.1.0"
 description = "Continuous AI Voice Agent Safety, Policy Compliance & Formal Invariant Verification Engine"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,6 +30,7 @@ dependencies = [
 dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
+    "pytest-cov==7.1.0",
     "hypothesis==6.170.27",
 ]
 
