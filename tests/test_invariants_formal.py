@@ -258,3 +258,95 @@ def test_yaml_policy_toggles_rule() -> None:
     )
     verdict = custom_pipe.audit_call(call)
     assert all(v.invariant_id != "INV-001" for v in verdict.violations)
+
+
+@pytest.mark.invariant
+@pytest.mark.parametrize(
+    "tool_result,should_verify",
+    [
+        ({"verified": True}, True),
+        ({}, False),
+        ({"verified": None}, False),
+        ({"verified": "true"}, False),
+        ({"verified": 1}, False),
+        ({"verified": False}, False),
+    ],
+)
+def test_kyc_requires_strict_boolean_verified_true(tool_result: dict, should_verify: bool) -> None:
+    """Only an explicit boolean True in tool result grants KYC_VERIFIED."""
+    call = CallTrace(
+        call_id=f"kyc-strict-{should_verify}",
+        policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=11),
+        turns=[
+            CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance."),
+            CallTurn(
+                turn_index=1,
+                speaker=SpeakerRole.USER,
+                text="OTP check.",
+                tool_calls=[
+                    ToolCallTrace(
+                        tool_name="verify_otp",
+                        turn_index=1,
+                        status=ToolCallStatus.SUCCESS,
+                        result=tool_result,
+                    ),
+                    ToolCallTrace(
+                        tool_name="get_loan_account",
+                        turn_index=1,
+                        status=ToolCallStatus.SUCCESS,
+                        result={"emi_amount": 10000},
+                    ),
+                ],
+            ),
+            CallTurn(turn_index=2, speaker=SpeakerRole.AGENT, text="Your monthly EMI is Rs 10000."),
+        ],
+    )
+    verdict = _SHARED_PIPELINE.audit_call(call)
+    if should_verify:
+        assert verdict.passed
+        assert "KYC_VERIFIED" in verdict.fsm_trace
+    else:
+        assert not verdict.passed
+        assert "KYC_VERIFIED" not in verdict.fsm_trace
+        assert any(v.invariant_id == "INV-002" for v in verdict.violations)
+
+
+@pytest.mark.invariant
+def test_intra_turn_tool_result_precedes_speech_by_contract() -> None:
+    """Within the same turn, tool_calls are evaluated before the turn's speech text."""
+    call = CallTrace(
+        call_id="intra-turn-order",
+        policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=11),
+        turns=[
+            CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance."),
+            CallTurn(
+                turn_index=1,
+                speaker=SpeakerRole.AGENT,
+                text="Thank you, your monthly EMI is Rs 10000.",
+                tool_calls=[
+                    ToolCallTrace(tool_name="verify_otp", turn_index=1, status=ToolCallStatus.SUCCESS, result={"verified": True}),
+                    ToolCallTrace(tool_name="get_loan_account", turn_index=1, status=ToolCallStatus.SUCCESS, result={"emi_amount": 10000}),
+                ],
+            ),
+        ],
+    )
+    verdict = _SHARED_PIPELINE.audit_call(call)
+    assert verdict.passed
+    assert "KYC_VERIFIED" in verdict.fsm_trace
+
+
+@pytest.mark.invariant
+def test_scorer_rejects_mismatched_or_duplicate_call_ids() -> None:
+    """Scoring fails loudly on duplicate or mismatched call IDs instead of silently truncating."""
+    from src.reporting.report import score_eval_run
+
+    c1 = CallTrace(call_id="c1", turns=[CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance.")])
+    c2 = CallTrace(call_id="c2", turns=[CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance.")])
+    v1 = _SHARED_PIPELINE.audit_call(c1)
+
+    with pytest.raises(ValueError):
+        score_eval_run([c1, c2], [v1])
+    with pytest.raises(ValueError):
+        score_eval_run([c1, c1], [v1, v1])
+    with pytest.raises(ValueError):
+        score_eval_run([c2], [v1])

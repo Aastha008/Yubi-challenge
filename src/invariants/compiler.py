@@ -1,4 +1,9 @@
-"""Loads YAML policies into typed FSM and invariant rules."""
+"""Loads YAML policy settings, thresholds, and rule metadata.
+
+Runtime behavior is driven by ``enabled``, ``thresholds``, ``calling_hours``,
+and ``fsm`` tool sets; ``ltl_formula`` and ``description`` serve as
+documentation metadata for the procedural checks in ``src/invariants/fsm.py``.
+"""
 
 from __future__ import annotations
 
@@ -51,7 +56,11 @@ class CallingHoursRule(BaseModel):
 
 
 class InvariantRuleSpec(BaseModel):
-    """Single compiled declarative LTL invariant rule."""
+    """Rule metadata and enable/disable switch loaded from YAML.
+
+    ``ltl_formula`` and ``description`` document the rule specification;
+    ``enabled``, ``id``, ``name``, and ``severity`` control checker output.
+    """
 
     model_config = ConfigDict(frozen=True)
 

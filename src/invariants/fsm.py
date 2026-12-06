@@ -1,4 +1,4 @@
-"""State machine and past-time LTL rule checker for call traces."""
+"""Stateful policy checker tracking call state transitions and compliance rules."""
 
 from __future__ import annotations
 
@@ -98,7 +98,12 @@ class Tier1TraceState:
 
 
 class ComplianceFSMVerifier:
-    """Checks a call turn by turn against FSM transitions and policy rules."""
+    """Checks a call turn by turn against procedural state rules.
+
+    Note: This is a post-call stateful policy checker. Within a single CallTurn,
+    ``tool_calls`` are processed before ``text`` because the trace format does
+    not include sub-turn timestamps or event ordering between them.
+    """
 
     def __init__(self, policy: CompiledPolicy) -> None:
         self._policy = policy
@@ -150,11 +155,11 @@ class ComplianceFSMVerifier:
             state.redacted_turns[turn.turn_index] = redacted_text
             state.redacted_summaries.append(f"T{turn.turn_index}[{turn.speaker.value}]: {redacted_text}")
 
-            # 1. Handle backend tool results first
+            # 1. Process trusted platform tool calls before speech checks on this turn
             for tc in turn.tool_calls:
                 if tc.status == ToolCallStatus.SUCCESS:
                     if tc.tool_name in self._policy.fsm.kyc_verification_tools:
-                        if tc.result.get("verified", True) is not False:
+                        if tc.result.get("verified") is True:
                             if not state.recording_disclosed:
                                 self._emit_violation(
                                     state,

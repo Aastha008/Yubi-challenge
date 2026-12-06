@@ -49,5 +49,5 @@ RUN mkdir -p /app/artifacts && chown -R auditor:auditor /app
 
 USER auditor
 
-# Default one-command verification: tests + end-to-end audit + 100k/day burst benchmark
-CMD ["python", "-m", "src.cli", "run-all", "--calls", "10000", "--eval-calls", "400", "--seed", "42", "--output-dir", "/app/artifacts"]
+# Default CLI run: adversarial eval + 10k burst benchmark (tests run separately via `pytest tests/ -q`)
+CMD ["python", "-m", "src.cli", "run-all", "--calls", "10000", "--eval-calls", "400", "--workers", "4", "--seed", "42", "--output-dir", "/app/artifacts"]

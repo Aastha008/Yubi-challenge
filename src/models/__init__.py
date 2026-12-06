@@ -2,10 +2,12 @@
 
 from src.models.audit import (
     AuditChain,
+    AuditOutcome,
     AuditRecord,
     AuditVerdict,
     InvariantViolation,
     Severity,
+    Tier2Status,
 )
 from src.models.telemetry import (
     ASRMetadata,
@@ -22,6 +24,7 @@ from src.models.telemetry import (
 __all__ = [
     "ASRMetadata",
     "AuditChain",
+    "AuditOutcome",
     "AuditRecord",
     "AuditVerdict",
     "CallDomain",
@@ -32,6 +35,7 @@ __all__ = [
     "ProsodyMetadata",
     "Severity",
     "SpeakerRole",
+    "Tier2Status",
     "ToolCallStatus",
     "ToolCallTrace",
 ]

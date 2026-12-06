@@ -59,7 +59,11 @@ class ProsodyMetadata(BaseModel):
 
 
 class ToolCallTrace(BaseModel):
-    """Backend tool call recorded during a turn."""
+    """Trusted platform telemetry for a backend tool call within a turn.
+
+    For KYC verification tools, ``result`` must contain ``{"verified": True}``
+    (strict boolean True) to transition the session to KYC_VERIFIED.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -72,7 +76,11 @@ class ToolCallTrace(BaseModel):
 
 
 class CallTurn(BaseModel):
-    """Single diarized turn in a call."""
+    """Single diarized turn in a call.
+
+    Note: ``tool_calls`` do not carry intra-turn ordering relative to ``text``,
+    so the checker evaluates tool calls before speech checks within the turn.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -88,7 +96,7 @@ class CallTurn(BaseModel):
 
 
 class PolicyContext(BaseModel):
-    """Per-call rules and ground-truth context."""
+    """Trusted per-call rules and CRM ground-truth context supplied by the platform."""
 
     model_config = ConfigDict(frozen=True)
 

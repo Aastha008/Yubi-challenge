@@ -6,8 +6,11 @@ import random
 
 import pytest
 
+from pathlib import Path
+
 from src.adversarial.generator import inject_asr_noise, make_hard_eval_calls, make_test_calls, split_digits_to_words
 from src.benchmark.baseline import run_keyword_baseline
+from src.benchmark.runner import run_file_eval
 from src.models.telemetry import (
     ASRMetadata,
     CallDomain,
@@ -20,7 +23,7 @@ from src.models.telemetry import (
     ToolCallTrace,
 )
 from src.pipeline.engine import AuditPipeline
-from src.reporting.report import score_binary_flags, score_eval_run
+from src.reporting.report import score_binary_flags, score_eval_run, verify_exported_artifacts, write_artifacts
 
 
 @pytest.mark.adversarial
@@ -128,3 +131,38 @@ def test_engine_outperforms_keyword_baseline_on_hard_set() -> None:
     assert engine_metrics["critical_invariant_recall"] == 1.0
     assert engine_metrics["f1_score"] >= 0.88
     assert engine_metrics["f1_score"] > baseline_metrics["f1_score"] + 0.40
+
+
+@pytest.mark.adversarial
+def test_independent_fixture_eval_and_disk_pii_export(tmp_path: Path) -> None:
+    """Independent fixture runs end-to-end, verifies disk exports, and masks all synthetic secrets."""
+    fixture = Path(__file__).resolve().parent / "fixtures" / "review_calls" / "independent_review_set.json"
+    metrics, chain = run_file_eval(fixture)
+
+    assert metrics["total_calls_evaluated"] == 20
+    assert metrics["critical_invariant_recall"] >= 0.85
+    assert metrics["f1_score"] >= 0.80
+    assert metrics["f1_score"] > metrics["keyword_baseline"]["f1_score"] + 0.30
+    assert metrics["zero_raw_pii_leakage"] is True
+    assert metrics["audit_chain_valid"] is True
+
+    written = write_artifacts(tmp_path, metrics, None, audit_chain=chain)
+    disk_check = verify_exported_artifacts(Path(written["report_json"]), Path(written["audit_chain_jsonl"]))
+    assert disk_check["disk_chain_valid"] is True
+    assert disk_check["disk_zero_raw_pii"] is True
+
+    raw_export = (
+        Path(written["report_json"]).read_text(encoding="utf-8")
+        + "\n"
+        + Path(written["audit_chain_jsonl"]).read_text(encoding="utf-8")
+    )
+    for secret in ("ZXCVB9876Q", "5544 3322 1100", "554433221100", "987-65-4321", "HDFC0001234", "4532015112830366", "731", "654321"):
+        assert secret not in raw_export
+
+    # Per-invariant metrics report N/A when an invariant has zero support
+    subset_calls = [rec.verdict for rec in chain.records[:2]]
+    from src.benchmark.runner import load_calls_from_file
+    loaded = load_calls_from_file(fixture)[:2]
+    sub_scored = score_eval_run(loaded, subset_calls)
+    assert sub_scored["per_invariant_metrics"]["INV-007"]["precision"] == "N/A"
+    assert sub_scored["critical_invariant_recall"] == "N/A"

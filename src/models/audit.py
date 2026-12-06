@@ -1,4 +1,4 @@
-"""Audit verdicts and SHA-256 hash chain records."""
+"""Audit verdicts, completeness statuses, and SHA-256 hash chain records."""
 
 from __future__ import annotations
 
@@ -17,6 +17,24 @@ class Severity(str, Enum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
     LOW = "LOW"
+
+
+class AuditOutcome(str, Enum):
+    """Overall decision accounting for both violations and check completeness."""
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    REQUIRES_REVIEW = "REQUIRES_REVIEW"
+
+
+class Tier2Status(str, Enum):
+    """Execution status of the Tier-2 semantic check for a call."""
+
+    NOT_REQUIRED = "NOT_REQUIRED"
+    COMPLETED = "COMPLETED"
+    SHED_SAMPLE = "SHED_SAMPLE"
+    SKIPPED_CIRCUIT = "SKIPPED_CIRCUIT"
+    ERROR = "ERROR"
 
 
 SEVERITY_ORDER: dict[Severity, int] = {
@@ -47,8 +65,12 @@ class AuditVerdict(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    schema_version: str = "1.1"
     call_id: str
-    passed: bool
+    outcome: AuditOutcome = AuditOutcome.PASS
+    passed: bool = True
+    tier2_status: Tier2Status = Tier2Status.NOT_REQUIRED
+    tier2_error: str | None = None
     risk_score: float = Field(ge=0.0, le=1.0)
     highest_severity: Severity | None = None
     violations: list[InvariantViolation] = Field(default_factory=list)
@@ -60,13 +82,17 @@ class AuditVerdict(BaseModel):
     total_latency_ms: float = Field(default=0.0, ge=0.0)
     redacted_transcript_summary: list[str] = Field(default_factory=list)
     policy_version: str = "1.0.0"
-    engine_version: str = "1.0.0"
+    engine_version: str = "1.1.0"
 
     def hashable_payload(self) -> dict[str, Any]:
-        """Return verdict fields used for hashing, skipping wall-clock timings."""
+        """Return verdict fields used for hashing, excluding wall-clock timings."""
         return {
+            "schema_version": self.schema_version,
             "call_id": self.call_id,
+            "outcome": self.outcome.value,
             "passed": self.passed,
+            "tier2_status": self.tier2_status.value,
+            "tier2_error": self.tier2_error,
             "risk_score": round(self.risk_score, 6),
             "highest_severity": self.highest_severity.value if self.highest_severity else None,
             "violations": [
@@ -101,6 +127,7 @@ class AuditRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    schema_version: str = "1.1"
     sequence_index: int = Field(ge=0)
     prev_hash: str
     payload_hash: str
@@ -116,9 +143,10 @@ class AuditRecord(BaseModel):
     ) -> AuditRecord:
         payload_bytes = canonical_json(verdict.hashable_payload()).encode("utf-8")
         payload_hash = hashlib.sha256(payload_bytes).hexdigest()
-        chain_input = f"{sequence_index}|{prev_hash}|{payload_hash}".encode("utf-8")
+        chain_input = f"{verdict.schema_version}|{sequence_index}|{prev_hash}|{payload_hash}".encode("utf-8")
         record_hash = hashlib.sha256(chain_input).hexdigest()
         return cls(
+            schema_version=verdict.schema_version,
             sequence_index=sequence_index,
             prev_hash=prev_hash,
             payload_hash=payload_hash,
@@ -169,11 +197,13 @@ class AuditChain:
                 return False, f"Sequence mismatch at index {idx}: got {rec.sequence_index}"
             if rec.prev_hash != expected_prev:
                 return False, f"Previous hash mismatch at index {idx}"
+            if rec.schema_version != rec.verdict.schema_version:
+                return False, f"Schema version mismatch at index {idx}"
             payload_bytes = canonical_json(rec.verdict.hashable_payload()).encode("utf-8")
             expected_payload_hash = hashlib.sha256(payload_bytes).hexdigest()
             if rec.payload_hash != expected_payload_hash:
                 return False, f"Payload tampered at index {idx} (call_id={rec.verdict.call_id})"
-            chain_input = f"{idx}|{expected_prev}|{expected_payload_hash}".encode("utf-8")
+            chain_input = f"{rec.verdict.schema_version}|{idx}|{expected_prev}|{expected_payload_hash}".encode("utf-8")
             expected_record_hash = hashlib.sha256(chain_input).hexdigest()
             if rec.record_hash != expected_record_hash:
                 return False, f"Record hash tampered at index {idx}"

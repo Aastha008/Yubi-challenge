@@ -1,5 +1,9 @@
 policy_version: "1.0.0"
 policy_name: "yubi-fintech-voice-compliance-v1"
+# Note: `fsm` tool lists, `thresholds`, `calling_hours`, and each invariant's
+# `enabled`, `id`, `name`, and `severity` govern runtime behavior.
+# `ltl_formula` and `description` are documentation labels for the procedural
+# checks implemented in src/invariants/fsm.py.
 
 fsm:
   initial_state: "INIT"

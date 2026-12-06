@@ -13,13 +13,15 @@ from src.invariants.compiler import CompiledPolicy, load_policy
 from src.models.audit import (
     SEVERITY_ORDER,
     AuditChain,
+    AuditOutcome,
     AuditVerdict,
     InvariantViolation,
     Severity,
+    Tier2Status,
 )
 from src.models.telemetry import CallTrace
 from src.pipeline.tier1 import Tier1Checker, Tier1Decision
-from src.pipeline.tier2 import QueueStats, Tier2Evaluator, Tier2WorkerPool
+from src.pipeline.tier2 import QueueStats, Tier2Evaluator, Tier2Result, Tier2WorkerPool
 
 
 def _dedupe_violations(violations: list[InvariantViolation]) -> list[InvariantViolation]:
@@ -48,6 +50,18 @@ def _calc_risk_score(violations: list[InvariantViolation]) -> tuple[float, Sever
     return round(min(1.0, base + multi_bonus), 4), highest
 
 
+def _resolve_outcome(
+    violations: list[InvariantViolation],
+    tier2_status: Tier2Status,
+) -> AuditOutcome:
+    """Resolve PASS / FAIL / REQUIRES_REVIEW consistently across sync and batch paths."""
+    if violations:
+        return AuditOutcome.FAIL
+    if tier2_status in (Tier2Status.SKIPPED_CIRCUIT, Tier2Status.ERROR):
+        return AuditOutcome.REQUIRES_REVIEW
+    return AuditOutcome.PASS
+
+
 @dataclass
 class BatchAuditOutput:
     """Output returned after auditing a batch of calls."""
@@ -67,30 +81,37 @@ class AuditPipeline:
         self,
         policy: CompiledPolicy | None = None,
         semantic_adapter: BaseSemanticAdapter | None = None,
+        enable_tier2: bool = True,
+        always_run_tier2: bool = False,
     ) -> None:
         self.policy = policy or load_policy()
         self.tier1 = Tier1Checker(self.policy)
         self.tier2 = Tier2Evaluator(self.policy, semantic_adapter=semantic_adapter)
+        self.enable_tier2 = enable_tier2
+        self.always_run_tier2 = always_run_tier2
 
     def _build_verdict(
         self,
         call: CallTrace,
         decision: Tier1Decision,
-        tier2_violations: list[InvariantViolation],
-        escalated: bool,
+        tier2_result: Tier2Result,
         tier1_ms: float,
         tier2_ms: float,
     ) -> AuditVerdict:
-        merged = _dedupe_violations(decision.trace_state.violations + tier2_violations)
+        merged = _dedupe_violations(decision.trace_state.violations + tier2_result.violations)
         risk_score, highest = _calc_risk_score(merged)
+        outcome = _resolve_outcome(merged, tier2_result.status)
         return AuditVerdict(
             call_id=call.call_id,
-            passed=len(merged) == 0,
+            outcome=outcome,
+            passed=(outcome == AuditOutcome.PASS),
+            tier2_status=tier2_result.status,
+            tier2_error=tier2_result.error,
             risk_score=risk_score,
             highest_severity=highest,
             violations=merged,
             fsm_trace=decision.trace_state.fsm_trace,
-            escalated_to_tier2=escalated,
+            escalated_to_tier2=(tier2_result.status == Tier2Status.COMPLETED),
             escalation_reason=decision.escalation_reason,
             tier1_latency_ms=round(tier1_ms, 4),
             tier2_latency_ms=round(tier2_ms, 4),
@@ -100,6 +121,13 @@ class AuditPipeline:
             engine_version=ENGINE_VERSION,
         )
 
+    def _should_run_tier2(self, decision: Tier1Decision) -> bool:
+        if not self.enable_tier2:
+            return False
+        if self.always_run_tier2:
+            return True
+        return decision.should_escalate
+
     def audit_call(self, call: CallTrace) -> AuditVerdict:
         """Audit one call synchronously."""
         t0 = time.perf_counter()
@@ -107,18 +135,24 @@ class AuditPipeline:
         t1 = time.perf_counter()
         tier1_ms = (t1 - t0) * 1000.0
 
-        tier2_violations: list[InvariantViolation] = []
+        tier2_result = Tier2Result(violations=[], status=Tier2Status.NOT_REQUIRED)
         tier2_ms = 0.0
-        if decision.should_escalate:
+        if self._should_run_tier2(decision):
             t2_start = time.perf_counter()
-            tier2_violations = self.tier2.score_call(call, decision.trace_state)
+            try:
+                tier2_result = self.tier2.score_call(call, decision.trace_state)
+            except Exception as exc:
+                tier2_result = Tier2Result(
+                    violations=[],
+                    status=Tier2Status.ERROR,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
             tier2_ms = (time.perf_counter() - t2_start) * 1000.0
 
         return self._build_verdict(
             call=call,
             decision=decision,
-            tier2_violations=tier2_violations,
-            escalated=decision.should_escalate,
+            tier2_result=tier2_result,
             tier1_ms=tier1_ms,
             tier2_ms=tier2_ms,
         )
@@ -152,23 +186,19 @@ class AuditPipeline:
                 decision = self.tier1.evaluate(call)
                 tier1_ms = (time.perf_counter() - t0) * 1000.0
 
-                tier2_violations: list[InvariantViolation] = []
+                tier2_result = Tier2Result(violations=[], status=Tier2Status.NOT_REQUIRED)
                 tier2_ms = 0.0
-                escalated = decision.should_escalate
-                if decision.should_escalate:
+                if self._should_run_tier2(decision):
                     t2_0 = time.perf_counter()
-                    tier2_violations, was_shed = await pool.submit(
+                    tier2_result = await pool.submit(
                         call, decision.trace_state, decision.priority
                     )
                     tier2_ms = (time.perf_counter() - t2_0) * 1000.0
-                    if was_shed:
-                        escalated = False
 
                 return self._build_verdict(
                     call=call,
                     decision=decision,
-                    tier2_violations=tier2_violations,
-                    escalated=escalated,
+                    tier2_result=tier2_result,
                     tier1_ms=tier1_ms,
                     tier2_ms=tier2_ms,
                 )

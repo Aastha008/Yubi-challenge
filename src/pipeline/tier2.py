@@ -10,18 +10,29 @@ from src.adapters.base import BaseSemanticAdapter
 from src.adapters.offline import OfflineSemanticAdapter
 from src.detectors.pii import redact_pii
 from src.invariants.compiler import CompiledPolicy
-from src.models.audit import InvariantViolation
+from src.models.audit import InvariantViolation, Tier2Status
 from src.models.telemetry import CallTrace, SpeakerRole
 from src.pipeline.tier1 import PRIORITY_P0, PRIORITY_P1, PRIORITY_P2, Tier1TraceState
 
 
+@dataclass(frozen=True)
+class Tier2Result:
+    """Typed result passed from Tier-2 back to the verdict builder."""
+
+    violations: list[InvariantViolation]
+    status: Tier2Status
+    error: str | None = None
+
+
 @dataclass
 class QueueStats:
-    """Counters for Tier-2 queue depth, P2 shedding, and circuit trips."""
+    """Counters for Tier-2 queue depth, P2 shedding, circuit skips, and errors."""
 
     enqueued: int = 0
     processed: int = 0
     shed_p2: int = 0
+    skipped_circuit: int = 0
+    errors: int = 0
     backpressure_waits: int = 0
     circuit_trips: int = 0
     max_queue_depth: int = 0
@@ -32,6 +43,8 @@ class QueueStats:
             "enqueued": self.enqueued,
             "processed": self.processed,
             "shed_p2": self.shed_p2,
+            "skipped_circuit": self.skipped_circuit,
+            "errors": self.errors,
             "backpressure_waits": self.backpressure_waits,
             "circuit_trips": self.circuit_trips,
             "max_queue_depth": self.max_queue_depth,
@@ -50,8 +63,19 @@ class Tier2Evaluator:
         self._policy = policy
         self._adapter = semantic_adapter or OfflineSemanticAdapter()
 
-    def score_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> list[InvariantViolation]:
-        """Score agent turns and late-call coercive drift."""
+    def score_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> Tier2Result:
+        """Score agent turns and late-call coercive drift, returning a typed Tier2Result."""
+        try:
+            violations = self._score_call_impl(call, tier1_state)
+            return Tier2Result(violations=violations, status=Tier2Status.COMPLETED)
+        except Exception as exc:
+            return Tier2Result(
+                violations=[],
+                status=Tier2Status.ERROR,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+    def _score_call_impl(self, call: CallTrace, tier1_state: Tier1TraceState) -> list[InvariantViolation]:
         violations: list[InvariantViolation] = []
         thresholds = self._policy.thresholds
 
@@ -138,7 +162,7 @@ class _QueuedItem:
     seq: int
     call: CallTrace | None = field(compare=False)
     tier1_state: Tier1TraceState | None = field(compare=False)
-    future: asyncio.Future[list[InvariantViolation]] | None = field(compare=False)
+    future: asyncio.Future[Tier2Result] | None = field(compare=False)
 
 
 class Tier2WorkerPool:
@@ -196,8 +220,8 @@ class Tier2WorkerPool:
         call: CallTrace,
         tier1_state: Tier1TraceState,
         priority: int,
-    ) -> tuple[list[InvariantViolation], bool]:
-        """Queue a call for Tier-2 scoring and return (violations, was_shed)."""
+    ) -> Tier2Result:
+        """Queue a call for Tier-2 scoring and return a typed Tier2Result."""
         qsize = self._queue.qsize()
         if qsize > self.metrics.max_queue_depth:
             self.metrics.max_queue_depth = qsize
@@ -205,10 +229,10 @@ class Tier2WorkerPool:
         # Drop only routine P2 samples when the queue is backed up
         if priority >= PRIORITY_P2 and (qsize >= self._shed_p2_threshold or self._circuit_open):
             self.metrics.shed_p2 += 1
-            return [], True
+            return Tier2Result(violations=[], status=Tier2Status.SHED_SAMPLE)
 
         loop = asyncio.get_running_loop()
-        fut: asyncio.Future[list[InvariantViolation]] = loop.create_future()
+        fut: asyncio.Future[Tier2Result] = loop.create_future()
         self._seq += 1
         item = _QueuedItem(
             priority=priority,
@@ -223,8 +247,7 @@ class Tier2WorkerPool:
             self.metrics.backpressure_waits += 1
         await self._queue.put(item)
         self.metrics.enqueued += 1
-        result = await fut
-        return result, False
+        return await fut
 
     async def _worker_loop(self) -> None:
         while True:
@@ -235,19 +258,28 @@ class Tier2WorkerPool:
             t0 = time.perf_counter()
             try:
                 if self._circuit_open and item.priority >= PRIORITY_P1:
-                    # Skip non-critical Tier-2 scoring while circuit is open
-                    res: list[InvariantViolation] = []
+                    self.metrics.skipped_circuit += 1
+                    res = Tier2Result(violations=[], status=Tier2Status.SKIPPED_CIRCUIT)
                 elif self._offload_to_threads:
                     res = await asyncio.to_thread(
                         self._evaluator.score_call, item.call, item.tier1_state
                     )
                 else:
                     res = self._evaluator.score_call(item.call, item.tier1_state)
+                if res.status == Tier2Status.ERROR:
+                    self.metrics.errors += 1
                 if not item.future.done():
                     item.future.set_result(res)
-            except Exception as exc:  # pragma: no cover - defensive guard
+            except Exception as exc:
+                self.metrics.errors += 1
                 if not item.future.done():
-                    item.future.set_exception(exc)
+                    item.future.set_result(
+                        Tier2Result(
+                            violations=[],
+                            status=Tier2Status.ERROR,
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
+                    )
             finally:
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 self.metrics.processed += 1
