@@ -40,7 +40,9 @@ This file records the exact checks executed on this host and inside offline WSL2
    - **Hard Stress Set (`150` calls):** `1.0000` F1 (`P=1.0000`, `R=1.0000`, `CritR=1.0000`) vs. Keyword `0.0000`.
    - **10k Burst:** `37.782 s` (`264.7 calls/sec`, `22,868,004 calls/day`, `p50/p95/p99 = 46.750 / 89.859 / 142.512 ms`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`).
 
-7. **`bench-100k` (`100,000` calls, Windows `3.14.6`):** `390.297 s`, `256.2 calls/sec` (`22.1M calls/day`), `p99 = 102.765 ms`, RSS `551.4 -> 509.5 MB`, `100,000`-record SHA-256 disk chain valid.
+7. **`bench5` (`--repeats 5`, Windows `3.14.6`, Post-Fix):** `42.502 s` median wall time, **`243.7 ± 21.3 calls/sec`** (`21,056,202 calls/day`, `210.6x 100k SLA`), `p50/p95/p99 = 49.441 / 90.643 / 138.936 ms`, RSS `329.5 -> 148.6 MB`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`.
+
+8. **`bench-100k` (`100,000` calls, Windows `3.14.6`, Post-Fix):** `468.685 s`, **`213.4 calls/sec`** (`18,434,539 calls/day`, `184.3x 100k SLA`), `p50/p95/p99 = 52.872 / 95.633 / 130.253 ms`, RSS `815.4 -> 597.3 MB`, `100,000`-record SHA-256 disk chain valid, `disk_zero_raw_pii=True`.
 
 8. **Offline Docker Verification (`yubi-voice-safety:latest` + `yubi-voice-safety:test`, `--network none`):**
    - `yubi-voice-safety:test python -m pytest tests/ -q`: **`51 passed`**.

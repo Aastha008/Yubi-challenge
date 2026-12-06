@@ -34,7 +34,7 @@ Prepared for staff-engineer design review and modified-constraint questioning (2
 
 ## 8. The `921 ms` p99 GIL Contention Fix
 - **Q:** *What caused the initial `921 ms` p99 tail latency in early benchmarking, and how was it fixed?*
-- **A:** Offloading `sklearn.predict_proba` via `asyncio.to_thread()` triggered GIL contention and temporary array allocation spikes during `10,000`-call burst submission (`p99 = 921 ms`). Extracting trained `FeatureUnion` + `LogisticRegression` weights into sparse NumPy dot-products with `offload_to_threads=False` and EMA circuit-breaker gating cut burst `p99` to `47.3 ms` in offline Docker (`102.8–115.5 ms` on Windows).
+- **A:** Offloading `sklearn.predict_proba` via `asyncio.to_thread()` triggered GIL contention and temporary array allocation spikes during `10,000`-call burst submission (`p99 = 921 ms`). Extracting trained `FeatureUnion` + `LogisticRegression` weights into sparse NumPy dot-products with `offload_to_threads=False` and EMA circuit-breaker gating cut post-fix burst `p99` to `130.3–142.5 ms` (`130.3 ms` in `100k`, `138.9 ms` in `5`-repeat `10k`, `142.1 ms` in fresh-clone offline Docker `run-all`).
 
 ## 9. Idempotency, Conflict Detection, and Chain Tamper Evidence
 - **Q:** *What happens if an upstream Kafka consumer retries the same `call_id` or sends mutated turns under an existing `call_id`?*

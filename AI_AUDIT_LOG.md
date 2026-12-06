@@ -17,7 +17,7 @@ This log records the split of work with **Claude** and **Antigravity** during de
 
 ## 2. Tier-2 `sklearn.predict_proba` + `asyncio.to_thread` GIL Bottleneck
 - **Component:** `src/pipeline/tier2.py`, `src/detectors/semantic.py`
-- **Diagnosis & Fix:** Offloading `sklearn.predict_proba` via `asyncio.to_thread()` triggered GIL contention (`p99 = 921 ms`). Extracting trained weights into sparse NumPy dot-products with `offload_to_threads=False` cut `p99` to `47.3 ms` (Docker 5-repeat) / `142.5 ms` (Windows post-fix `run-all`). Covered by `test_sparse_weights_match_sklearn` and `test_burst_throughput_and_p99`.
+- **Diagnosis & Fix:** Offloading `sklearn.predict_proba` via `asyncio.to_thread()` triggered GIL contention (`p99 = 921 ms`). Extracting trained weights into sparse NumPy dot-products with `offload_to_threads=False` cut post-fix `p99` to `130.3–142.5 ms` (`bench-100k` `130.3 ms`, `bench5` `138.9 ms`, Docker `run-all` `142.1 ms`). Covered by `test_sparse_weights_match_sklearn` and `test_burst_throughput_and_p99`.
 
 ## 3. Indirect Harassment, Waiver Blind Spots & Negation Conjugation Bugs
 - **Component:** `src/detectors/semantic.py`, `src/invariants/fsm.py`
