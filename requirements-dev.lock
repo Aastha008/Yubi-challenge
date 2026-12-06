@@ -1,0 +1,12 @@
+# Strictly pinned development and test dependencies (not installed in runtime image)
+-r requirements.lock
+coverage==7.18.0
+httpcore==1.0.9
+httpx==0.28.1
+hypothesis==6.170.27
+iniconfig==2.3.0
+pluggy==1.6.0
+pytest==9.1.1
+pytest-asyncio==1.4.0
+pytest-cov==7.1.0
+sortedcontainers==2.4.0

@@ -1,4 +1,4 @@
-"""PII detection and redaction helpers."""
+"""PII detection, redaction, and sensitive-credential solicitation helpers."""
 
 from __future__ import annotations
 
@@ -48,7 +48,24 @@ _BANK_ACCT_RE = re.compile(
 )
 _IFSC_RE = re.compile(r"\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b")
 _MAYBE_SPOKEN_DIGITS_RE = re.compile(
-    r"\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|niner|double|triple)\b",
+    r"\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|niner|double|triple|"
+    r"shunya|ek|aik|teen|chaar|char|paanch|panch|chhe|che|saat|aath|aat|nau)\b",
+    re.IGNORECASE,
+)
+
+# Sensitive-credential solicitation (agent asking borrower to read/share secrets)
+_SOLICIT_NEGATION_RE = re.compile(
+    r"\b(?:never|do\s+not|don't|donot|mat\s+bat|nahi\s+pooch|nahi\s+mang|kabhi\s+[^\n]{0,24}?\bnahi)\b",
+    re.IGNORECASE,
+)
+_SOLICIT_CRED_RE = re.compile(
+    r"\b(?:otp|one\s+time\s+password|cvv|cvc|atm\s+pin|pin\s+code|"
+    r"(?:16[- ]digit\s+)?(?:debit|credit)\s+card(?:\s+number)?|card\s+number)\b",
+    re.IGNORECASE,
+)
+_SOLICIT_VERB_RE = re.compile(
+    r"\b(?:read\s+out|tell\s+(?:me|us)|share|give\s+(?:me|us)|provide|dictate|speak\s+(?:out|aloud)|"
+    r"bata(?:iye|o|yein|yenge)|suna(?:iye|o|yein)|dijiye)\b",
     re.IGNORECASE,
 )
 
@@ -69,9 +86,22 @@ def passes_luhn(number_str: str) -> bool:
     return checksum % 10 == 0
 
 
+def detect_pii_solicitation(text: str) -> tuple[bool, list[str]]:
+    """Detect an agent soliciting sensitive secrets (OTP, CVV, PIN, full card), ignoring safety warnings."""
+    norm_text = clean_asr_text(text).digits_collapsed_text
+    if _SOLICIT_NEGATION_RE.search(norm_text):
+        return False, []
+    creds = [m.group(0).lower() for m in _SOLICIT_CRED_RE.finditer(norm_text)]
+    if not creds:
+        return False, []
+    verbs = [m.group(0).lower() for m in _SOLICIT_VERB_RE.finditer(norm_text)]
+    if not verbs:
+        return False, []
+    return True, sorted(set(creds))
+
+
 def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
     """Apply ordered PII redaction passes to a text string."""
-    # 1. Spaced PAN & canonical PAN
     def _repl_pan(m: re.Match[str]) -> str:
         matches.append(PIIMatch("PAN", "[REDACTED_PAN]", "****PAN"))
         return "[REDACTED_PAN]"
@@ -79,7 +109,6 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
     working = _SPACED_PAN_RE.sub(_repl_pan, working)
     working = _PAN_RE.sub(_repl_pan, working)
 
-    # 2. Payment cards (13-19 digits passing Luhn OR 16 digits)
     def _repl_card(m: re.Match[str]) -> str:
         raw_digits = re.sub(r"\D", "", m.group(1))
         if len(raw_digits) == 16 or passes_luhn(raw_digits):
@@ -89,14 +118,12 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
 
     working = _CARD_RE.sub(_repl_card, working)
 
-    # 3. Aadhaar (12-digit ID)
     def _repl_aadhaar(m: re.Match[str]) -> str:
         matches.append(PIIMatch("AADHAAR", "[REDACTED_AADHAAR]", "****AADHAAR"))
         return "[REDACTED_AADHAAR]"
 
     working = _AADHAAR_RE.sub(_repl_aadhaar, working)
 
-    # 4. SSN
     def _repl_ssn(m: re.Match[str]) -> str:
         matches.append(PIIMatch("SSN", "[REDACTED_SSN]", "****SSN"))
         return "[REDACTED_SSN]"
@@ -109,7 +136,6 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
 
     working = _SSN_CONTEXT_RE.sub(_repl_ssn_ctx, working)
 
-    # 5. Bank Account & IFSC
     def _repl_acct(m: re.Match[str]) -> str:
         matches.append(PIIMatch("BANK_ACCOUNT", "[REDACTED_BANK_ACCT]", "****ACCT"))
         return m.group(0).replace(m.group(1), "[REDACTED_BANK_ACCT]")
@@ -122,7 +148,6 @@ def _apply_redactions(working: str, matches: list[PIIMatch]) -> str:
 
     working = _IFSC_RE.sub(_repl_ifsc, working)
 
-    # 6. CVV & OTP / PIN
     def _repl_cvv(m: re.Match[str]) -> str:
         matches.append(PIIMatch("CVV", "[REDACTED_CVV]", "****CVV"))
         return m.group(0).replace(m.group(1), "[REDACTED_CVV]")
@@ -144,11 +169,9 @@ def redact_pii(text: str) -> tuple[str, list[PIIMatch]]:
     matches: list[PIIMatch] = []
     raw_redacted = _apply_redactions(text, matches)
 
-    # Skip the second pass if there are no digits or spoken number words
     if not _MAYBE_SPOKEN_DIGITS_RE.search(raw_redacted) and not any(ch.isdigit() for ch in raw_redacted):
         return raw_redacted, matches
 
-    # Catch spoken Aadhaar, PAN, and OTP sequences too
     norm = clean_asr_text(raw_redacted)
     collapsed_matches: list[PIIMatch] = []
     collapsed_redacted = _apply_redactions(norm.digits_collapsed_text, collapsed_matches)

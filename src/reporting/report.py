@@ -376,11 +376,14 @@ def print_summary(
     )
 
     if eval_report is not None:
-        t_eval = Table(title="Evaluation & Baseline Comparison", show_header=True)
+        title = "Generator-Consistency Check (non-independent) & Stress Set" if isinstance(eval_report.get("hard_stress_eval"), dict) else "Evaluation & Baseline Comparison"
+        t_eval = Table(title=title, show_header=True)
         t_eval.add_column("Metric", style="bold")
         t_eval.add_column("Value", justify="right")
         t_eval.add_row("Total / Decided / Review", f"{eval_report['total_calls_evaluated']} / {eval_report['decided_calls']} / {eval_report['review_count']}")
-        t_eval.add_row("Precision / Recall / F1", f"{eval_report['precision']:.4f} / {eval_report['recall']:.4f} / {eval_report['f1_score']:.4f}")
+        is_gen = isinstance(eval_report.get("hard_stress_eval"), dict)
+        p_label = "Gen. Consistency (P / R / F1)" if is_gen else "Precision / Recall / F1"
+        t_eval.add_row(p_label, f"{eval_report['precision']:.4f} / {eval_report['recall']:.4f} / {eval_report['f1_score']:.4f}")
         crit_r = eval_report["critical_invariant_recall"]
         crit_str = f"{crit_r:.4f}" if isinstance(crit_r, float) else str(crit_r)
         t_eval.add_row("Critical Invariant Recall", f"[green]{crit_str}[/green]")

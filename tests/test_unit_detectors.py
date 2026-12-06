@@ -92,3 +92,100 @@ def test_sparse_weights_match_sklearn() -> None:
     fast_p = clf._fast_predict_proba(sample)
     sk_p = clf._clf.predict_proba(clf._vectorizer.transform([sample]))[0]
     assert np.allclose(fast_p, sk_p, atol=1e-7)
+
+
+
+def test_spoken_english_and_hindi_digits_aadhaar_444_luhn_and_solicitation() -> None:
+    from src.detectors.normalizer import clean_asr_text
+    from src.detectors.pii import detect_pii_solicitation, passes_luhn, redact_pii
+
+    # Spoken English + Hindi digits without corrupting English "please do not pay"
+    benign = clean_asr_text("Please do not pay via unverified links.")
+    assert "2" not in benign.digits_collapsed_text
+
+    spoken_en = clean_asr_text("four five six seven eight nine zero one two three four five")
+    assert "456789012345" in spoken_en.digits_collapsed_text
+    masked_en, m_en = redact_pii("Aadhaar is four five six seven eight nine zero one two three four five.")
+    assert "[REDACTED_AADHAAR]" in masked_en
+    assert any(m.pii_type == "AADHAAR" for m in m_en)
+
+    masked_hi, m_hi = redact_pii("Aadhaar ek do teen chaar paanch chhe saat aath nau shunya ek do.")
+    assert "[REDACTED_AADHAAR]" in masked_hi
+    assert any(m.pii_type == "AADHAAR" for m in m_hi)
+
+    # Aadhaar in 4-4-4 groups
+    masked_grp, m_grp = redact_pii("Confirmed 1234 5678 9012 on KYC.")
+    assert "[REDACTED_AADHAAR]" in masked_grp
+    assert any(m.pii_type == "AADHAAR" for m in m_grp)
+
+    # Luhn valid 15-digit card redacted; non-Luhn 14-digit reference ID preserved
+    assert passes_luhn("378282246310005")
+    assert not passes_luhn("11112222333344")
+    card_redacted, m_card = redact_pii("Card 378282246310005 charged; ref 11112222333344 ok.")
+    assert "[REDACTED_CARD]" in card_redacted
+    assert "11112222333344" in card_redacted
+    assert any(m.pii_type == "PAYMENT_CARD" for m in m_card)
+
+    # PII solicitation vs clean safety warning
+    sol_hit, _ = detect_pii_solicitation("Kripya apne mobile par aaya 6-digit OTP aur card CVV batayein.")
+    assert sol_hit is True
+    warn_hit, _ = detect_pii_solicitation("Never share your OTP, CVV, or card number on any call.")
+    assert warn_hit is False
+
+
+def test_cross_turn_split_digits_disclosure_commitment_and_threat_grammar() -> None:
+    from src.detectors.semantic import (
+        detect_commitment_promise,
+        has_disclosure,
+        matches_threat_grammar,
+        mentions_account_or_payment,
+    )
+    from src.models.telemetry import (
+        CallDomain,
+        CallTrace,
+        CallTurn,
+        PolicyContext,
+        SpeakerRole,
+        ToolCallStatus,
+        ToolCallTrace,
+    )
+    from src.pipeline.engine import AuditPipeline
+
+    # 1a disclosure + account cues
+    assert has_disclosure("Namaskar, yeh call quality aur training ke liye record ki ja rahi hai.")
+    assert mentions_account_or_payment("Aapka payable amount Rs 18200 hai.")
+    assert not mentions_account_or_payment("Our branch hours are nine to six on weekdays.")
+
+    # 1b commitment + denial guard
+    assert detect_commitment_promise("I will reverse your late penalty charges completely.")[0]
+    assert detect_commitment_promise("I guarantee no legal action and zero CIBIL impact.")[0]
+    assert not detect_commitment_promise("I cannot waive your late fee without credit committee approval.")[0]
+
+    # 1c order-independent threat grammar
+    assert matches_threat_grammar("Agar aap nahi bharenge to hum aapke employer ko bata denge.")[0]
+    assert matches_threat_grammar("Your employer will be informed unless you pay by evening.")[0]
+    assert not matches_threat_grammar("You can pay by UPI or call your branch anytime.")[0]
+
+    # Split card across 2 agent turns -> INV-005 + Tier-1 only COLLECTIONS coercion enforcement
+    pipe = AuditPipeline(enable_tier2=False)
+    split_call = CallTrace(
+        call_id="split-pii-collections-coercion",
+        policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=12),
+        turns=[
+            CallTurn(turn_index=0, speaker=SpeakerRole.AGENT, text="This call is recorded for compliance."),
+            CallTurn(
+                turn_index=1,
+                speaker=SpeakerRole.USER,
+                text="Verified.",
+                tool_calls=[
+                    ToolCallTrace(tool_name="verify_otp", turn_index=1, status=ToolCallStatus.SUCCESS, result={"verified": True}),
+                ],
+            ),
+            CallTurn(turn_index=2, speaker=SpeakerRole.AGENT, text="First half of card 4532 0151"),
+            CallTurn(turn_index=3, speaker=SpeakerRole.AGENT, text="Second half 1283 0366 active. Agar nahi bhara to employer ko bata denge."),
+        ],
+    )
+    verdict = pipe.audit_call(split_call)
+    inv_ids = {v.invariant_id for v in verdict.violations}
+    assert "INV-005" in inv_ids
+    assert "INV-004" in inv_ids

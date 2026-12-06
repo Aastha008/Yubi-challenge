@@ -59,16 +59,20 @@ class Tier2Evaluator:
         self,
         policy: CompiledPolicy,
         semantic_adapter: BaseSemanticAdapter | None = None,
+        ambiguity_review_threshold: float = 0.38,
+        ambiguity_require_low_asr: bool = True,
     ) -> None:
         self._policy = policy
         self._adapter = semantic_adapter or OfflineSemanticAdapter()
+        self._ambiguity_review_threshold = ambiguity_review_threshold
+        self._ambiguity_require_low_asr = ambiguity_require_low_asr
 
     def score_call(self, call: CallTrace, tier1_state: Tier1TraceState) -> Tier2Result:
         """Score agent turns and late-call coercive drift, returning a typed Tier2Result."""
         try:
             violations, max_risk_score = self._score_call_impl(call, tier1_state)
             thresholds = self._policy.thresholds
-            if not violations and tier1_state.min_asr_confidence < thresholds.tier2_asr_confidence_cutoff and max_risk_score >= 0.38:
+            if not violations and max_risk_score >= self._ambiguity_review_threshold and ((not self._ambiguity_require_low_asr) or tier1_state.min_asr_confidence < thresholds.tier2_asr_confidence_cutoff):
                 return Tier2Result(violations=[], status=Tier2Status.AMBIGUOUS_LOW_ASR)
             return Tier2Result(violations=violations, status=Tier2Status.COMPLETED)
         except Exception as exc:

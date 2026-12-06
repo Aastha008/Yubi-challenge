@@ -1,45 +1,48 @@
-# Verification Record (v1.1)
+# Verification Record (v1.2)
 
-This file records the exact checks executed on this host and inside offline WSL2 Docker after all corrections.
+This file records the exact checks executed on this host and inside offline WSL2 Docker after all detector, generalization, and lockfile updates.
 
-## Environment & Tooling
+## Environment, Image Pinning & CI
 - **Host OS & Python:** Windows 11 · Python `3.14.6` (`py`)
-- **Docker (WSL2 Ubuntu, Docker `29.1.3`):** Verified locally with `yubi-voice-safety:latest` (`python:3.12.16-slim`, `--network none`, patch-pinned `pip==26.1.2`, `setuptools==84.0.0`, `wheel==0.48.0`, plus locked `requirements.lock`).
-- **CI Workflow:** `.github/workflows/ci.yml` runs `pytest --cov=src` and offline `docker build` + `--network none` verification on push/PR.
+- **Digest-Pinned Docker (`python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`):**
+  - Default `runtime` stage installs strictly `requirements.lock` (verified `ModuleNotFoundError: No module named 'pytest'`).
+  - `test-runner` stage (`--target test-runner`) installs `requirements-dev.lock` for offline `--network none` testing.
+- **GitHub Actions CI:** Run [#47622855000](https://github.com/Aastha008/Yubi-challenge/actions/runs/47622855000) passed (`conclusion: success` on `41d6d884`); `.github/workflows/ci.yml` runs both `requirements-dev.lock` `pytest --cov=src` and split `runtime`/`test-runner` Docker checks.
 
-## Commands & Observed Outputs
+## Commands & Observed Outputs (Post-Fix)
 
-1. **`py -m pytest tests/ --cov=src --cov-report=term-missing`**
-   - Result: **`46 passed in 78.91s`**, **`96%` coverage** (`1,864` statements, `68` missed on Windows; `1,864` statements, `70` missed = `96%` inside Docker Linux).
+1. **`py -u -m pytest tests/ --cov=src --cov-report=term-missing`**
+   - Result: **`51 passed in 59.67s`**, **`97%` coverage** (`1,983` statements, `69` missed).
 
-2. **`py -m src.cli eval --input-file tests/fixtures/review_calls/frozen_blind_64.json --output-dir artifacts/blind64`**
-   - **SHA-256 Freeze (`frozen_blind_64.sha256`):** `a593a1482c30835ff3093f07be5103a60587e86ca7717af5352ce33f33e9d6dd` (frozen before detector evaluation; zero detector edits afterwards).
-   - **Engine:** `64` calls (`63` decided, `1` `REQUIRES_REVIEW` via `AMBIGUOUS_LOW_ASR` on `blind-044`, `1.56%` review rate), Decided Precision `0.8889` (`95% Wilson CI [0.7194, 0.9615]`), Recall `0.6154` (`CI [0.4590, 0.7511]`), Decided F1 **`0.7273`**, Binary F1 `0.7164` (`TP=24, TN=21, FP=3, FN=16`), Critical Recall **`0.5667`** (`17/30`, `CI [0.3920, 0.7262]`), Zero Raw PII Leakage `PASS`, `disk_chain_valid=True` (`64` records).
-   - **Keyword Baseline:** Precision `0.6364`, Recall `0.1750`, F1 **`0.2745`**.
+2. **`py -m src.cli eval --input-file tests/fixtures/review_calls/held_out_36.json --output-dir artifacts/heldout36`** *(True Held-Out, Committed First in `fd01c9b`)*
+   - **SHA-256 (`held_out_36.sha256`):** `1aaec1ad4c110bba161dab171a33c5675e3a32af6091e8f57474e499e281128c`
+   - **Engine:** `36` calls (`36` decided, `0` review), Precision `0.9565` (`[0.7901, 0.9923]`), Recall `1.0000` (`[0.8513, 1.0]`), F1 **`0.9778`**, Critical Recall **`1.0000`** (`17/17`, `95% Wilson CI [0.8157, 1.0]`), Zero Raw PII Leakage `PASS`, `disk_chain_valid=True`.
+   - **Keyword Baseline:** Precision `0.6667`, Recall `0.1818`, F1 **`0.2857`**.
 
 3. **`py -m src.cli eval --input-file tests/fixtures/review_calls/independent_review_set.json --output-dir artifacts/independent`**
-   - **Engine:** `20` calls (`19` decided, `1` `REQUIRES_REVIEW` via `AMBIGUOUS_LOW_ASR` on `rev-013`, `5.0%` review rate), Decided Precision `0.9091`, Recall `0.9091`, F1 **`0.9091`** (`95% CI [0.6226, 0.9838]`), Binary F1 `0.8696`, Critical Recall **`0.9000`** (`9/10`, `95% CI [0.5958, 0.9821]`), Zero Raw PII Leakage `PASS`, `disk_chain_valid=True`.
-   - **Keyword Baseline:** Precision `0.7500`, Recall `0.2500`, F1 **`0.3750`**.
+   - **Engine:** `20` calls (`20` decided), Precision `0.8462`, Recall `0.9167`, F1 **`0.8800`**, Critical Recall **`1.0000`** (`95% CI [0.7225, 1.0]`), `Zero Raw PII Leakage = PASS`.
+   - **Keyword Baseline:** F1 **`0.3750`**.
 
-4. **`py -m src.cli ablation --calls 1000 --repeats 3 --workers 4 --output-dir artifacts/ablation`**
-   - **Mixed Corpus (`1,000` calls):** `tier1_only` `392.01 cps` (`F1=0.8616`, `CritR=0.8367`); `tier1_selective_tier2` `408.44 cps` (`731` Tier-2 calls, `F1=1.0`, `CritR=1.0`); `tier1_always_on_tier2` `413.05 cps` (`1,000` Tier-2 calls, `F1=1.0`).
-   - **90%-Clean Corpus (`1,000` calls):** `tier1_only` `464.40 cps` (`F1=0.8304`, `CritR=0.7846`); `tier1_selective_tier2` `399.84 cps` (`510` Tier-2 calls, `F1=1.0`); `tier1_always_on_tier2` `332.05 cps` (`1,000` Tier-2 calls, `F1=1.0`).
-   - **Controlled Overload Probe (`60` calls, `8`-slot queue):** `enqueued=50`, `shed_p2=1`, `skipped_circuit=8`, `backpressure_waits=42`, `circuit_trips=1`, `outcome_breakdown={"PASS": 28, "FAIL": 24, "REQUIRES_REVIEW": 8}`.
+4. **`py -m src.cli eval --input-file tests/fixtures/review_calls/frozen_blind_64.json --output-dir artifacts/blind64-posthoc`** *(Post-Hoc Comparison, No Longer Blind)*
+   - **Before fixes (true blind baseline):** F1 `0.7273` (`P=0.8889`, `R=0.6154`), Critical Recall `0.5667` (`[0.3920, 0.7262]`), `INV-001` F1 `0.1667`, `INV-003` Recall `0.4286`, `INV-004` Recall `0.6364`, `INV-005` Recall `0.6667`.
+   - **After fixes (post-hoc):** F1 **`0.8831`** (`P=0.9189`, `R=0.8500`), Critical Recall **`0.8000`** (`24/30`, `[0.6269, 0.9050]`), `INV-001` F1 `0.2857` (`0` FP), `INV-002` `0.9231`, `INV-003` `1.0000`, `INV-004` `0.9565` (`R=0.9167`), `INV-005` `0.9231` (`R=1.0000`), `INV-006` `0.9231`.
 
-5. **`py -m src.cli benchmark --calls 10000 --workers 4 --repeats 5 --seed 42 --output-dir artifacts/bench5`**
-   - **Native Windows (`3.14.6`):** **`368.0 ± 24.0 calls/sec`** (`31,798,050 calls/day`, `318.0x 100k SLA`), `p50/p95/p99 = 33.627 / 71.883 / 115.475 ms`, `tier1_p99 = 6.465 ms`, RSS `318.3 -> 249.2 MB`, `disk_chain_valid=True`.
+5. **Metamorphic Generalization & Review-Rate Calibration (`tests/test_metamorphic_generalization.py`)**
+   - **Metamorphic transforms (synonym, Hinglish transliteration, `wer=0.22` ASR noise):** `12/12` (`100%` recall retention across `base [4/4]`, `syn [4/4]`, `hi [4/4]`, `asr [4/4]`) and `4/4` (`100%`) clean specificity.
+   - **Calibration curve on `blind-64` (`run_review_calibration`, all calls evaluated by Tier-2):**
+     - `th=0.20`: `24/64` review (`37.50%`), decided Recall `0.9714`, F1 `0.9444`, `P=0.9189`
+     - `th=0.30`: `6/64` review (`9.38%`), decided Recall `0.9444`, F1 `0.9315`, `P=0.9189`
+     - `th=0.38`: `1/64` review (`1.56%`), decided Recall `0.8718`, F1 `0.8947`, `P=0.9189`
+     - `th=0.50`: `1/64` review (`1.56%`), decided Recall `0.8718`, F1 `0.8947`, `P=0.9189`
 
-6. **`py -m src.cli benchmark --calls 100000 --workers 4 --repeats 1 --seed 42 --output-dir artifacts/bench-100k`**
-   - **Native Windows (`3.14.6`):** `390.297 s`, **`256.2 calls/sec`** (`22,136,968 calls/day`, `221.4x 100k SLA`), `p50/p95/p99 = 36.700 / 68.782 / 102.765 ms`, `tier1_p99 = 5.887 ms`, RSS `551.4 -> 509.5 MB`, `disk_chain_records = 100000`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`.
+6. **`py -m src.cli run-all --calls 10000 --eval-calls 400 --workers 4 --seed 42 --output-dir artifacts/final-verify`**
+   - **Generator-Consistency Check (`400` calls, non-independent):** `1.0000` F1 (`CritR=1.0000`, `95% CI [0.9752, 1.0]`) vs. Keyword `0.2795`.
+   - **Hard Stress Set (`150` calls):** `1.0000` F1 (`P=1.0000`, `R=1.0000`, `CritR=1.0000`) vs. Keyword `0.0000`.
+   - **10k Burst:** `37.782 s` (`264.7 calls/sec`, `22,868,004 calls/day`, `p50/p95/p99 = 46.750 / 89.859 / 142.512 ms`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`).
 
-7. **`py -m src.cli run-all --calls 10000 --eval-calls 400 --workers 4 --seed 42 --output-dir artifacts/final-verify`**
-   - **Generated Consistency Check (`400` calls, non-independent):** `1.0000` F1 (`CritR=1.0000`, `95% CI [0.9752, 1.0]`) vs. Keyword `0.2795`.
-   - **Hard Stress Set (`150` calls):** `1.0000` F1 (`CritR=1.0000`) vs. Keyword `0.0000`.
-   - **10k Burst:** `31.114 s`, `321.4 calls/sec`, `p50/p95/p99 = 39.450 / 76.844 / 103.705 ms`.
+7. **`bench-100k` (`100,000` calls, Windows `3.14.6`):** `390.297 s`, `256.2 calls/sec` (`22.1M calls/day`), `p99 = 102.765 ms`, RSS `551.4 -> 509.5 MB`, `100,000`-record SHA-256 disk chain valid.
 
-8. **Offline Docker Verification (WSL2 `Ubuntu`, Docker `29.1.3`, `Python 3.12.16`, `--network none`):**
-   - `docker build -t yubi-voice-safety:latest .` succeeded cleanly.
-   - `docker run --rm --network none yubi-voice-safety:latest python -m pytest tests/ --cov=src --cov-report=term-missing -q`: **`46 passed`**, **`96%` coverage**.
-   - `docker run --rm --network none yubi-voice-safety:latest python -m src.cli eval --input-file tests/fixtures/review_calls/frozen_blind_64.json --output-dir /app/artifacts/blind64`: **`0.7273` F1**, `CritR=0.5667`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`.
-   - `docker run --rm --network none yubi-voice-safety:latest python -m src.cli benchmark --calls 10000 --workers 4 --repeats 5 --seed 42 --output-dir /app/artifacts/bench5`: **`445.8 ± 142.4 calls/sec`** (`38,519,197 calls/day`, `p50/p95/p99 = 17.188 / 34.959 / 47.317 ms`, RSS `290.6 -> 366.8 MB`).
-   - `docker run --rm --network none yubi-voice-safety:latest`: `23.956 s` burst (`417.4 calls/sec`, `p50/p95/p99 = 27.150 / 63.911 / 101.572 ms`, RSS `292.2 -> 343.0 MB`, `disk_chain_valid=True`, `disk_zero_raw_pii=True`).
+8. **Offline Docker Verification (`yubi-voice-safety:latest` + `yubi-voice-safety:test`, `--network none`):**
+   - `yubi-voice-safety:test python -m pytest tests/ -q`: **`51 passed`**.
+   - `yubi-voice-safety:latest python -m src.cli eval --input-file tests/fixtures/review_calls/held_out_36.json --output-dir /app/artifacts/heldout36`: F1 **`0.9778`**, CritR **`1.0000`** (`[0.8157, 1.0]`), `disk_chain_valid=True`, `disk_zero_raw_pii=True`.
+   - `yubi-voice-safety:latest python -c 'import pytest'`: raises `ModuleNotFoundError` (confirms dev dependencies are stripped from the runtime image).

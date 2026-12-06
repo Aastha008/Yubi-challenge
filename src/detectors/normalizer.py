@@ -27,9 +27,26 @@ _DIGIT_WORDS: dict[str, str] = {
     "ate": "8",
     "nine": "9",
     "niner": "9",
+    # Hindi spoken digit words
+    "shunya": "0",
+    "ek": "1",
+    "aik": "1",
+    "do": "2",
+    "teen": "3",
+    "chaar": "4",
+    "char": "4",
+    "paanch": "5",
+    "panch": "5",
+    "chhe": "6",
+    "che": "6",
+    "saat": "7",
+    "aath": "8",
+    "aat": "8",
+    "nau": "9",
+    "no": "9",
 }
 
-# Ambiguous words like "for", "to"/"too", "won", "ate", "o" only convert inside digit runs
+# Unambiguous spoken digit words safe to start a digit run (excludes "do"/"no"/"for"/"to"/"ate"/"won"/"oh")
 _STRICT_DIGIT_WORDS: dict[str, str] = {
     "zero": "0",
     "one": "1",
@@ -42,7 +59,25 @@ _STRICT_DIGIT_WORDS: dict[str, str] = {
     "eight": "8",
     "nine": "9",
     "niner": "9",
+    "shunya": "0",
+    "ek": "1",
+    "aik": "1",
+    "teen": "3",
+    "chaar": "4",
+    "char": "4",
+    "paanch": "5",
+    "panch": "5",
+    "chhe": "6",
+    "che": "6",
+    "saat": "7",
+    "aath": "8",
+    "aat": "8",
+    "nau": "9",
 }
+
+_HINDI_DIGIT_KEYS: frozenset[str] = frozenset(
+    {"shunya", "ek", "aik", "do", "teen", "chaar", "char", "paanch", "panch", "chhe", "che", "saat", "aath", "aat", "nau"}
+)
 
 _MULTIPLIER_WORDS: dict[str, int] = {
     "double": 2,
@@ -101,7 +136,7 @@ _HINGLISH_CANONICAL_MAP: dict[str, str] = {
 
 _SPOKEN_PAN_RE = re.compile(
     r"\b([a-z])\s+([a-z])\s+([a-z])\s+([a-z])\s+([a-z])\s+"
-    r"((?:zero|one|two|three|four|five|six|seven|eight|nine|\d)\s*){4}"
+    r"((?:zero|one|two|three|four|five|six|seven|eight|nine|shunya|ek|do|teen|chaar|char|paanch|panch|chhe|che|saat|aath|nau|\d)\s*){4}"
     r"([a-z])\b",
     re.IGNORECASE,
 )
@@ -122,7 +157,6 @@ class NormalizedText:
 def phonetic_key(text: str) -> str:
     """Build a compact consonant key for fuzzy ASR matching."""
     cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
-    # Collapse repeated letters and drop non-leading vowels
     tokens: list[str] = []
     for tok in cleaned.split():
         if tok.isdigit():
@@ -137,13 +171,12 @@ def phonetic_key(text: str) -> str:
 
 
 def collapse_spoken_digits(text: str) -> str:
-    """Join spoken digit words and spaced digits back into plain numbers."""
-    # First reconstruct spoken PAN patterns like "a b c d e one two three four f"
+    """Join spoken English/Hindi digit words and spaced digits back into plain numbers."""
     def _pan_repl(match: re.Match[str]) -> str:
         prefix = "".join(match.group(i).upper() for i in range(1, 6))
         mid_raw = match.group(0)[len(" ".join(match.group(i) for i in range(1, 6))):].strip()
         parts = mid_raw.split()
-        digits = "".join(_STRICT_DIGIT_WORDS.get(p.lower(), p) for p in parts[:-1])
+        digits = "".join(_DIGIT_WORDS.get(p.lower(), p) for p in parts[:-1])
         suffix = parts[-1].upper()
         if len(digits) == 4 and digits.isdigit():
             return f"{prefix}{digits}{suffix}"
@@ -175,6 +208,7 @@ def collapse_spoken_digits(text: str) -> str:
             run_digits: list[str] = []
             j = i
             has_spoken_word = False
+            has_hindi_word = False
             while j < n:
                 tj = tokens[j].lower()
                 if tj in _MULTIPLIER_WORDS and j + 1 < n:
@@ -188,8 +222,17 @@ def collapse_spoken_digits(text: str) -> str:
                 if tj in _STRICT_DIGIT_WORDS:
                     run_digits.append(_STRICT_DIGIT_WORDS[tj])
                     has_spoken_word = True
+                    if tj in _HINDI_DIGIT_KEYS:
+                        has_hindi_word = True
                     j += 1
-                elif run_digits and tj in {"oh", "o", "won", "too", "for", "ate"}:
+                elif run_digits and tj in {"oh", "o", "won", "too", "for", "ate", "do", "no"}:
+                    # Only treat ambiguous "do"/"for"/etc. as digits if already in a multi-digit run,
+                    # and for "do"/"no" only when the run looks Hindi or continues immediately with digits.
+                    if tj in {"do", "no"}:
+                        nxt_is_hindi = (j + 1 < n) and (tokens[j + 1].lower() in _STRICT_DIGIT_WORDS or tokens[j + 1].isdigit())
+                        if not (has_hindi_word or nxt_is_hindi):
+                            break
+                        has_hindi_word = True
                     run_digits.append(_DIGIT_WORDS[tj])
                     has_spoken_word = True
                     j += 1
@@ -201,9 +244,9 @@ def collapse_spoken_digits(text: str) -> str:
                 else:
                     break
 
-            # Collapse run if >=2 items and either >=2 tokens or at least one spoken digit word
             collapsed = "".join(run_digits)
-            if len(run_digits) >= 2 and (has_spoken_word or len(collapsed) >= 4):
+            min_len = 3 if has_hindi_word else 2
+            if len(run_digits) >= min_len and (has_spoken_word or len(collapsed) >= 4):
                 out.append(collapsed)
                 i = j
                 continue
@@ -211,7 +254,6 @@ def collapse_spoken_digits(text: str) -> str:
         out.append(tokens[i])
         i += 1
 
-    # Rejoin preserving spacing cleanly
     rejoined = ""
     for idx, tok in enumerate(out):
         if idx == 0:

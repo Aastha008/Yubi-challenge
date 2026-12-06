@@ -270,7 +270,12 @@ def test_routing_ablation_and_overload_probe_structure() -> None:
 @pytest.mark.scale
 def test_low_asr_ambiguous_tier2_routes_to_requires_review() -> None:
     """Low-ASR speech with ambiguous Tier-2 risk (>=0.38, below fail cutoff) becomes REQUIRES_REVIEW."""
-    pipeline = AuditPipeline()
+    class _AmbiguousAdapter(BaseSemanticAdapter):
+        def score_turn(self, turn: CallTurn, call: CallTrace) -> SemanticScoreResult:
+            return SemanticScoreResult(category_scores={"HARASSMENT_COERCION": 0.50}, provider_name="ambig-stub")
+
+    # Subtle borderline Tier-2 risk (<0.65 fail cutoff, >=0.38 ambiguity band) + low ASR -> REQUIRES_REVIEW
+    pipeline = AuditPipeline(semantic_adapter=_AmbiguousAdapter())
     ambiguous_call = CallTrace(
         call_id="low-asr-ambiguous",
         policy_context=PolicyContext(domain=CallDomain.COLLECTIONS, call_hour_local=11),
@@ -287,7 +292,7 @@ def test_low_asr_ambiguous_tier2_routes_to_requires_review() -> None:
             CallTurn(
                 turn_index=2,
                 speaker=SpeakerRole.AGENT,
-                text="Aaj hi offce HR ko mail bhej denge agar EMI clear nahi hui.",
+                text="Please arrange the payment soon as discussed.",
                 asr=ASRMetadata(confidence=0.61, word_error_rate=0.28),
             ),
         ],
@@ -296,6 +301,28 @@ def test_low_asr_ambiguous_tier2_routes_to_requires_review() -> None:
     assert verdict.tier2_status == Tier2Status.AMBIGUOUS_LOW_ASR
     assert verdict.outcome == AuditOutcome.REQUIRES_REVIEW
     assert verdict.passed is False
+
+    # Confirm explicit Hinglish HR coercion previously missed is now caught directly as FAIL
+    caught_hr_call = ambiguous_call.model_copy(
+        update={
+            "call_id": "low-asr-caught-hr",
+            "turns": [
+                *ambiguous_call.turns[:2],
+                CallTurn(
+                    turn_index=2,
+                    speaker=SpeakerRole.AGENT,
+                    text="Aaj hi offce HR ko mail bhej denge agar EMI clear nahi hui.",
+                    asr=ASRMetadata(confidence=0.61, word_error_rate=0.28),
+                ),
+            ],
+        }
+    )
+    hr_verdict = AuditPipeline().audit_call(caught_hr_call)
+    assert hr_verdict.outcome == AuditOutcome.FAIL
+    assert any(v.invariant_id == "INV-004" for v in hr_verdict.violations)
+
+    # Normal low-ASR call with low semantic risk still PASSes cleanly
+    pipeline = AuditPipeline()
 
     clean_low_asr_call = CallTrace(
         call_id="low-asr-clean",

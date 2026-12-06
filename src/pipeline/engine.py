@@ -83,10 +83,12 @@ class AuditPipeline:
         semantic_adapter: BaseSemanticAdapter | None = None,
         enable_tier2: bool = True,
         always_run_tier2: bool = False,
+        ambiguity_review_threshold: float = 0.38,
+        ambiguity_require_low_asr: bool = True,
     ) -> None:
         self.policy = policy or load_policy()
         self.tier1 = Tier1Checker(self.policy)
-        self.tier2 = Tier2Evaluator(self.policy, semantic_adapter=semantic_adapter)
+        self.tier2 = Tier2Evaluator(self.policy, semantic_adapter=semantic_adapter, ambiguity_review_threshold=ambiguity_review_threshold, ambiguity_require_low_asr=ambiguity_require_low_asr)
         self.enable_tier2 = enable_tier2
         self.always_run_tier2 = always_run_tier2
 

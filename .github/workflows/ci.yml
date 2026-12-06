@@ -16,20 +16,24 @@ jobs:
           python-version: "3.12"
       - name: Install pinned dependencies
         run: |
-          python -m pip install -r requirements.lock
+          python -m pip install -r requirements-dev.lock
           python -m pip install --no-deps -e .
       - name: Run tests with coverage
         run: python -m pytest tests/ --cov=src --cov-report=term-missing
-      - name: Run independent fixture evaluation
-        run: python -m src.cli eval --input-file tests/fixtures/review_calls/independent_review_set.json --output-dir artifacts/ci-indep
+      - name: Run held-out and independent fixture evaluations
+        run: |
+          python -m src.cli eval --input-file tests/fixtures/review_calls/held_out_36.json --output-dir artifacts/ci-heldout
+          python -m src.cli eval --input-file tests/fixtures/review_calls/independent_review_set.json --output-dir artifacts/ci-indep
 
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build container image
-        run: docker build -t yubi-voice-safety:ci .
-      - name: Run offline tests in container
-        run: docker run --rm --network none yubi-voice-safety:ci python -m pytest tests/ -q
-      - name: Run offline independent evaluation in container
-        run: docker run --rm --network none yubi-voice-safety:ci python -m src.cli eval --input-file tests/fixtures/review_calls/independent_review_set.json --output-dir /app/artifacts/indep
+      - name: Build runtime and test-runner container images
+        run: |
+          docker build -t yubi-voice-safety:ci .
+          docker build --target test-runner -t yubi-voice-safety:ci-test .
+      - name: Run offline tests in test-runner container
+        run: docker run --rm --network none yubi-voice-safety:ci-test python -m pytest tests/ -q
+      - name: Run offline held-out evaluation in runtime container
+        run: docker run --rm --network none yubi-voice-safety:ci python -m src.cli eval --input-file tests/fixtures/review_calls/held_out_36.json --output-dir /app/artifacts/heldout36

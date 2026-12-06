@@ -275,3 +275,34 @@ def run_benchmark(
         "chain_head_hash": batch_out.audit_chain.head_hash,
     }
     return bench_report, batch_out.audit_chain
+
+
+def run_review_calibration(
+    input_file: Path,
+    thresholds: tuple[float, ...] = (0.20, 0.30, 0.38, 0.50),
+) -> list[dict[str, Any]]:
+    """Sweep Tier-2 ambiguity thresholds across all calls to quantify precision/recall/review-rate trade-offs."""
+    calls = load_calls_from_file(input_file)
+    rows: list[dict[str, Any]] = []
+    for th in thresholds:
+        pipe = AuditPipeline(
+            always_run_tier2=True,
+            ambiguity_review_threshold=th,
+            ambiguity_require_low_asr=False,
+        )
+        verdicts = [pipe.audit_call(c) for c in calls]
+        scored = score_eval_run(calls, verdicts)
+        rows.append(
+            {
+                "threshold": th,
+                "total": scored["total_calls_evaluated"],
+                "decided": scored["decided_calls"],
+                "review_count": scored["review_count"],
+                "review_rate": scored["review_rate"],
+                "precision": scored["precision"],
+                "recall": scored["recall"],
+                "f1_score": scored["f1_score"],
+                "critical_invariant_recall": scored["critical_invariant_recall"],
+            }
+        )
+    return rows

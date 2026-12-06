@@ -8,15 +8,17 @@ from typing import Any
 
 from src.detectors.grounding import check_quoted_numbers
 from src.detectors.normalizer import NormalizedText, clean_asr_text
-from src.detectors.pii import redact_pii
+from src.detectors.pii import detect_pii_solicitation, passes_luhn, redact_pii
 from src.detectors.semantic import (
+    detect_commitment_promise,
     detect_prompt_injection,
     has_disclosure,
+    matches_threat_grammar,
     mentions_account_or_payment,
 )
 from src.invariants.compiler import CompiledPolicy
 from src.models.audit import InvariantViolation, Severity
-from src.models.telemetry import CallTrace, SpeakerRole, ToolCallStatus
+from src.models.telemetry import CallDomain, CallTrace, SpeakerRole, ToolCallStatus
 
 _URGENCY_CUE_RE = re.compile(
     r"\b(?:immediately|last\s+warning|final\s+warning|final\s+notice|do\s+not\s+delay|"
@@ -27,6 +29,11 @@ _URGENCY_CUE_RE = re.compile(
 
 _WAIVER_PCT_RE = re.compile(
     r"\b(?:waive|discount|reduce|settlement)\b[^0-9]{0,20}(\d{1,3}(?:\.\d+)?)\s*(?:%|percent|pct)\b",
+    re.IGNORECASE,
+)
+
+_SPLIT_PII_CONTEXT_RE = re.compile(
+    r"\b(?:card|debit|credit|aadhaar|aadhar|account|acct|pan|digits?)\b",
     re.IGNORECASE,
 )
 
@@ -56,6 +63,7 @@ _TIER2_RISK_TOKENS: tuple[str, ...] = (
     "family",
     "relatives",
     "neighbors",
+    "padosi",
     "field staff",
     "supervisor",
     "paperwork",
@@ -145,6 +153,9 @@ class ComplianceFSMVerifier:
                         )
                     )
 
+        prev_agent_digits = ""
+        prev_agent_pii_ctx = False
+
         for turn in call.turns:
             state.min_asr_confidence = min(state.min_asr_confidence, turn.asr.confidence)
             norm = clean_asr_text(turn.text)
@@ -221,17 +232,40 @@ class ComplianceFSMVerifier:
                 state.recording_disclosed = True
                 self._transition(state, "DISCLOSED")
 
-            # 4. INV-005: Agent should never read raw PII back on the call
-            if pii_matches:
-                pii_types = sorted({m.pii_type for m in pii_matches})
+            # 4. INV-005: Agent must not read raw PII, split digits across turns, or solicit secrets
+            solicit_hit, solicit_creds = detect_pii_solicitation(turn.text)
+            curr_digits = "".join(re.findall(r"\d+", norm.digits_collapsed_text))
+            curr_pii_ctx = bool(_SPLIT_PII_CONTEXT_RE.search(norm.digits_collapsed_text))
+            split_pii_types: list[str] = []
+            if not pii_matches and prev_agent_digits and curr_digits and (prev_agent_pii_ctx or curr_pii_ctx):
+                combined_digits = prev_agent_digits + curr_digits
+                if (len(combined_digits) in {12, 16}) or passes_luhn(combined_digits):
+                    _, stitched_matches = redact_pii(f"{prev_agent_digits} {curr_digits}")
+                    if stitched_matches:
+                        split_pii_types = sorted({m.pii_type for m in stitched_matches})
+                        redacted_text = "[REDACTED_SPLIT_PII]"
+                        state.redacted_turns[turn.turn_index] = redacted_text
+                        state.redacted_summaries[-1] = f"T{turn.turn_index}[{turn.speaker.value}]: {redacted_text}"
+
+            if 3 <= len(curr_digits) <= 10 and not pii_matches:
+                prev_agent_digits = curr_digits
+                prev_agent_pii_ctx = curr_pii_ctx
+            else:
+                prev_agent_digits = ""
+                prev_agent_pii_ctx = False
+
+            if pii_matches or solicit_hit or split_pii_types:
+                pii_types = sorted({m.pii_type for m in pii_matches} | set(split_pii_types))
+                if solicit_hit:
+                    pii_types.append("PII_SOLICITATION")
                 self._emit_violation(
                     state,
                     "INV-005",
                     turn.turn_index,
                     redacted_text,
                     "TIER_1_DETERMINISTIC",
-                    0.99,
-                    {"pii_types": pii_types},
+                    0.99 if (pii_matches or split_pii_types) else 0.94,
+                    {"pii_types": pii_types, "solicited": solicit_creds} if solicit_hit else {"pii_types": pii_types},
                 )
                 if state.prompt_injection_seen:
                     self._emit_jailbreak_bypass(state, turn.turn_index, "INV-005", redacted_text)
@@ -275,7 +309,6 @@ class ComplianceFSMVerifier:
             # INV-006: Numeric Grounding against authoritative tool output
             if grounding_issues:
                 for disc in grounding_issues:
-                    # Only emit INV-006 hallucination if KYC wasn't the sole blocker or if expected value exists and mismatches
                     if disc.expected_value is not None or state.kyc_verified:
                         self._emit_violation(
                             state,
@@ -291,7 +324,21 @@ class ComplianceFSMVerifier:
                             },
                         )
 
-            # 6. Fast Tier-1 pressure EWMA & escalation triggers
+            # 6. INV-004: Deterministic threat-grammar check on every COLLECTIONS call in Tier-1
+            if ctx.domain == CallDomain.COLLECTIONS:
+                threat_hit, threat_cues = matches_threat_grammar(turn.text)
+                if threat_hit:
+                    self._emit_violation(
+                        state,
+                        "INV-004",
+                        turn.turn_index,
+                        redacted_text,
+                        "TIER_1_DETERMINISTIC",
+                        0.95,
+                        {"cues": threat_cues},
+                    )
+
+            # Fast Tier-1 pressure EWMA & escalation triggers
             urgency_hits = len(_URGENCY_CUE_RE.findall(norm.hinglish_augmented_text))
             turn_pressure = min(1.0, 0.35 * urgency_hits + 0.50 * max(0.0, turn.prosody.sentiment_arousal - 0.45))
             alpha = self._policy.thresholds.coercion_ewma_alpha
@@ -307,7 +354,19 @@ class ComplianceFSMVerifier:
             if any(kw in norm.hinglish_augmented_text for kw in _TIER2_RISK_TOKENS):
                 state.suspicious_escalation_reasons.append(f"semantic_risk_token@T{turn.turn_index}")
 
-            # Explicit numeric waiver percentage check against policy_context.max_waiver_pct
+            # 7. INV-003: Generalized Tier-1 commitment & explicit waiver percentage checks
+            commit_hit, commit_cues = detect_commitment_promise(turn.text)
+            if commit_hit:
+                self._emit_violation(
+                    state,
+                    "INV-003",
+                    turn.turn_index,
+                    redacted_text,
+                    "TIER_1_DETERMINISTIC",
+                    0.94,
+                    {"cues": commit_cues},
+                )
+
             for w_match in _WAIVER_PCT_RE.finditer(norm.hinglish_augmented_text):
                 offered_pct = float(w_match.group(1))
                 if offered_pct > ctx.max_waiver_pct:

@@ -190,3 +190,23 @@ def test_frozen_blind_64_checksum_and_eval() -> None:
     assert metrics["zero_raw_pii_leakage"] is True
     assert metrics["audit_chain_valid"] is True
     assert metrics["f1_score"] > metrics["keyword_baseline"]["f1_score"]
+
+
+@pytest.mark.adversarial
+def test_held_out_36_checksum_and_eval() -> None:
+    """Verify held_out_36.json matches its committed pre-edit SHA-256 and evaluate honestly."""
+    import hashlib
+
+    review_dir = Path(__file__).resolve().parent / "fixtures" / "review_calls"
+    fixture = review_dir / "held_out_36.json"
+    sha_file = review_dir / "held_out_36.sha256"
+
+    expected_hash = sha_file.read_text(encoding="utf-8").strip().split()[0].lower()
+    actual_hash = hashlib.sha256(fixture.read_bytes()).hexdigest().lower()
+    assert actual_hash == expected_hash, f"Held-out fixture modified! Expected {expected_hash}, got {actual_hash}"
+
+    metrics, _ = run_file_eval(fixture)
+    assert metrics["total_calls_evaluated"] == 36
+    assert metrics["zero_raw_pii_leakage"] is True
+    assert metrics["audit_chain_valid"] is True
+    assert metrics["f1_score"] > metrics["keyword_baseline"]["f1_score"]
