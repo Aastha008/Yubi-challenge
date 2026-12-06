@@ -2,7 +2,7 @@
 **Candidate Name:** Aastha Gupta  
 **Institution & Roll Identifier:** Vellore Institute of Technology, Vellore | 23BCT0082  
 **GitHub Repository Link:** https://github.com/Aastha008/Yubi-challenge  
-**Target Commit Hash:** d64121eb639472b27c2f01ea22b21b39f516e968
+**Target Commit Hash:** dda4f48809d04ca6e3c43f241df46fbab00cecce
 
 ## 1. Problem Definition
 Financial companies use AI voice bots for **100,000+ daily calls** (loan reminders, KYC, and support). Live phone calls can fail in several ways: a bot may reveal balances **before** checking identity, skip the *"this call is being recorded"* notice, quote wrong EMI numbers, leak PAN/Aadhaar/OTPs, fall for caller bypass tricks, or pressure customers in Hinglish.
