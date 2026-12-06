@@ -1,6 +1,6 @@
 # Voice Safety & Invariant Verification Engine
 
-**Yubi Engineering Campus Challenge — Problem 4: AI Voice Agent Safety & Invariant Verification**  
+**Problem 4: AI Voice Agent Safety & Invariant Verification**  
 Candidate: **Aastha Gupta** · Vellore Institute of Technology, Vellore (`23BCT0082`)
 
 An offline, deterministic auditing pipeline for autonomous financial-services voice agents (collections, KYC, loan advisory, and customer support) built to verify **100,000+ calls/day** against safety, compliance, and state-ordering invariants.
